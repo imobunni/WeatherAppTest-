@@ -255,7 +255,11 @@ test.describe('Tier 4 — Real-World End-to-End Scenarios', () => {
     await getOverlayImagePixelStats(page);
 
     // Keyboard-only desktop workflow
+    await expect(page.locator('.search-shortcut-hint')).toHaveText('Alt+Shift+/');
     await page.keyboard.press('/');
+    await expect(page.locator('[data-testid="location-search-input"]')).not.toBeFocused();
+
+    await page.keyboard.press('Alt+Shift+Slash');
     await expect(page.locator('[data-testid="location-search-input"]')).toBeFocused();
     await page.keyboard.type('Chicago');
     await expect(page.locator('[data-testid="location-search-option"]').first()).toContainText('Chicago');
@@ -265,19 +269,37 @@ test.describe('Tier 4 — Real-World End-to-End Scenarios', () => {
     await expect(page.locator('[data-testid="current-location-name"]')).toContainText('Chicago');
     await expect(page.locator('[data-testid="radar-scan-meta"]')).toContainText('KLOT');
 
-    await page.keyboard.press('u'); // Toggle units
+    await page.keyboard.press('u'); // Bare 'u' must not toggle units
+    await expect(page.locator('[data-testid="metric-wind"]')).toContainText(/mph/i);
+    await page.keyboard.press('Alt+Shift+KeyU'); // Toggle units
     await expect(page.locator('[data-testid="metric-wind"]')).toContainText(/km\/h/i);
 
     await page.keyboard.press('Space'); // Play loop
     await expect(page.locator('[data-testid="radar-play-btn"]')).toHaveAttribute('aria-pressed', 'true');
     await page.keyboard.press('Space'); // Pause loop
 
+    // ArrowLeft/ArrowRight outside the map step radar frames
     await page.keyboard.press('ArrowLeft');
     await page.keyboard.press('ArrowRight');
 
+    // ArrowLeft/ArrowRight inside #radar-map-canvas pan the Leaflet map natively
+    const mapCanvas = page.locator('#radar-map-canvas');
+    await mapCanvas.focus();
+    const paneTransformBefore = await page
+      .locator('#radar-map-canvas .leaflet-map-pane')
+      .evaluate((el) => getComputedStyle(el).transform);
+    await page.keyboard.press('ArrowRight');
+    await expect
+      .poll(async () =>
+        page.locator('#radar-map-canvas .leaflet-map-pane').evaluate((el) => getComputedStyle(el).transform)
+      )
+      .not.toBe(paneTransformBefore);
+
     const mapEl = page.locator('[data-testid="radar-map-container"]');
     const normalW = (await mapEl.boundingBox()).width;
-    await page.keyboard.press('f');
+    await page.keyboard.press('f'); // Bare 'f' must not toggle fullscreen
+    expect((await mapEl.boundingBox()).width).toBeLessThanOrEqual(normalW + 2);
+    await page.keyboard.press('Alt+Shift+KeyF');
     await expect.poll(async () => (await mapEl.boundingBox()).width).toBeGreaterThan(normalW);
     await page.keyboard.press('Escape');
     await expect.poll(async () => (await mapEl.boundingBox()).width).toBeLessThanOrEqual(normalW + 2);

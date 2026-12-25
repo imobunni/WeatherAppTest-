@@ -85,6 +85,21 @@ export function isEditableTarget(target) {
 }
 
 /**
+ * Determine whether a keyboard event target is inside the interactive Leaflet
+ * map canvas where ArrowLeft/ArrowRight should pan the map natively.
+ * @param {EventTarget | null} target
+ * @returns {boolean}
+ */
+export function isMapCanvasTarget(target) {
+  if (!target || typeof target !== 'object') return false;
+  const el = /** @type {Element} */ (target);
+  if (typeof el.closest === 'function') {
+    return Boolean(el.closest('#radar-map-canvas, .leaflet-container'));
+  }
+  return false;
+}
+
+/**
  * @param {WeatherLocation} a
  * @param {WeatherLocation} b
  * @returns {boolean}
@@ -1573,11 +1588,13 @@ export function createApp(options = {}) {
    * @param {KeyboardEvent} e
    */
   function handleKeyDown(e) {
-    if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey) {
+    if (e.defaultPrevented || e.metaKey || e.ctrlKey) {
       return;
     }
 
-    if (e.key === 'Escape') {
+    const hasShortcutModifiers = e.altKey && e.shiftKey;
+
+    if (!e.altKey && e.key === 'Escape') {
       searchHeader.closePopovers();
       siteButtons?.closePopover({ restoreFocus: true });
       if (isFullscreen) {
@@ -1597,9 +1614,25 @@ export function createApp(options = {}) {
       return;
     }
 
-    if (e.key === '/') {
+    if (hasShortcutModifiers && e.code === 'Slash') {
       e.preventDefault();
       searchHeader.focusSearch();
+      return;
+    }
+
+    if (hasShortcutModifiers && e.code === 'KeyF') {
+      e.preventDefault();
+      setFullscreen();
+      return;
+    }
+
+    if (hasShortcutModifiers && e.code === 'KeyU') {
+      e.preventDefault();
+      setUnits();
+      return;
+    }
+
+    if (e.altKey) {
       return;
     }
 
@@ -1620,11 +1653,12 @@ export function createApp(options = {}) {
 
     if (e.key === 'ArrowLeft') {
       if (
-        e.target &&
-        typeof e.target === 'object' &&
-        'getAttribute' in e.target &&
-        typeof e.target.getAttribute === 'function' &&
-        e.target.getAttribute('role') === 'slider'
+        isMapCanvasTarget(e.target) ||
+        (e.target &&
+          typeof e.target === 'object' &&
+          'getAttribute' in e.target &&
+          typeof e.target.getAttribute === 'function' &&
+          e.target.getAttribute('role') === 'slider')
       ) {
         return;
       }
@@ -1635,28 +1669,18 @@ export function createApp(options = {}) {
 
     if (e.key === 'ArrowRight') {
       if (
-        e.target &&
-        typeof e.target === 'object' &&
-        'getAttribute' in e.target &&
-        typeof e.target.getAttribute === 'function' &&
-        e.target.getAttribute('role') === 'slider'
+        isMapCanvasTarget(e.target) ||
+        (e.target &&
+          typeof e.target === 'object' &&
+          'getAttribute' in e.target &&
+          typeof e.target.getAttribute === 'function' &&
+          e.target.getAttribute('role') === 'slider')
       ) {
         return;
       }
       e.preventDefault();
       handleNextFrame();
       return;
-    }
-
-    if (e.key === 'f' || e.key === 'F') {
-      e.preventDefault();
-      setFullscreen();
-      return;
-    }
-
-    if (e.key === 'u' || e.key === 'U') {
-      e.preventDefault();
-      setUnits();
     }
   }
 

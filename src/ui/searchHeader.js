@@ -134,7 +134,7 @@ export function createSearchHeader(containerEl, callbacks) {
     createUiIcon('close', { size: 14 })
   );
 
-  const shortcutHint = el('kbd', { className: 'search-shortcut-hint', 'aria-hidden': 'true' }, '/');
+  const shortcutHint = el('kbd', { className: 'search-shortcut-hint', 'aria-hidden': 'true' }, 'Alt+Shift+/');
 
   const listboxEl = el('div', {
     id: 'location-search-listbox',

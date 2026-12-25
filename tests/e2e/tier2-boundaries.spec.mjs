@@ -645,16 +645,28 @@ test.describe('Tier 2.6 — Responsive Viewport & Accessibility Boundaries', () 
     monitor.assertClean();
   });
 
-  test('T2.6.5 keyboard shortcuts (u, f, Space) are suppressed while typing inside search input', async ({ page }) => {
+  test('T2.6.5 bare character keys are ignored globally and shortcuts are suppressed inside search input', async ({ page }) => {
     const { monitor } = await bootMockedApp(page);
     const input = page.locator('[data-testid="location-search-input"]');
+
+    // Bare character keys outside inputs must not trigger shortcuts (WCAG 2.2 SC 2.1.4)
+    await page.keyboard.press('u');
+    await page.keyboard.press('f');
+    await page.keyboard.press('/');
+    await expect(input).not.toBeFocused();
+    await expect(page.locator('[data-testid="current-temp"]')).toContainText('35°');
+    await expect(page.locator('#app-shell')).not.toHaveClass(/is-map-fullscreen/);
+
     await input.click();
     await page.keyboard.type('uf ');
+    await page.keyboard.press('Alt+Shift+KeyU');
+    await page.keyboard.press('Alt+Shift+KeyF');
 
     await expect(input).toHaveValue('uf ');
     // Units must remain Imperial (35°F), loop must remain paused, fullscreen must stay off
     await expect(page.locator('[data-testid="current-temp"]')).toContainText('35°');
     await expect(page.locator('[data-testid="radar-play-btn"]')).toHaveAttribute('aria-pressed', 'false');
+    await expect(page.locator('#app-shell')).not.toHaveClass(/is-map-fullscreen/);
     monitor.assertClean();
   });
 });
