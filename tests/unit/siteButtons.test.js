@@ -201,6 +201,13 @@ describe('src/map/siteButtons.js', () => {
     expect(ktlxBtn?.tagName).toBe('BUTTON');
     expect(ktlxBtn?.getAttribute('aria-pressed')).toBe('true');
     expect(ktlxBtn?.classList.contains('is-active')).toBe(true);
+    expect(ctx.mockL.divIcon).toHaveBeenCalledWith(
+      expect.objectContaining({
+        className: 'nexrad-site-marker-wrapper',
+        iconSize: [52, 24],
+        iconAnchor: [26, 12]
+      })
+    );
 
     // Click marker -> selects site & stops propagation
     const kvnxBtn = /** @type {HTMLButtonElement} */ (

@@ -11,7 +11,7 @@
   display: flex;
   align-items: center;
   gap: 6px;
-  height: 36px;
+  min-height: 36px;
   padding: 0 10px;
   background-color: var(--bg-elevated);
   border: 1px solid var(--border-control);
@@ -45,8 +45,9 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 22px;
-  height: 22px;
+  flex-shrink: 0;
+  min-width: var(--target-size-min);
+  min-height: var(--target-size-min);
   padding: 0;
   border: none;
   border-radius: var(--radius-sm);
