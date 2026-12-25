@@ -94,6 +94,16 @@ function sameLocation(a, b) {
 }
 
 /**
+ * Determine whether two locations differ by at least 0.0001° in latitude or longitude.
+ * @param {Pick<WeatherLocation, 'lat' | 'lon'>} a
+ * @param {Pick<WeatherLocation, 'lat' | 'lon'>} b
+ * @returns {boolean}
+ */
+function hasLocationChanged(a, b) {
+  return Math.abs(a.lat - b.lat) >= 0.0001 || Math.abs(a.lon - b.lon) >= 0.0001;
+}
+
+/**
  * Check if an error represents an intentional AbortController cancellation.
  * @param {unknown} err
  * @returns {boolean}
@@ -1037,6 +1047,7 @@ export function createApp(options = {}) {
   function selectLocation(location) {
     geolocationError = null;
     const prevState = store.getState();
+    const locationChanged = hasLocationChanged(prevState.location, location);
     nearestStations =
       stations.length > 0
         ? findNearestStations(stations, location.lat, location.lon, 10)
@@ -1046,6 +1057,14 @@ export function createApp(options = {}) {
 
     store.setState({
       location,
+      ...(locationChanged
+        ? {
+            forecast: null,
+            forecastError: null,
+            airQuality: null,
+            airQualityError: null
+          }
+        : {}),
       radarSiteId: nextSiteId,
       recentSiteIds: prependRecentSite(prevState.recentSiteIds, nextSiteId),
       radarElevationNumber: siteChanged ? null : prevState.radarElevationNumber
@@ -1076,6 +1095,7 @@ export function createApp(options = {}) {
    */
   function syncWeatherToStation(station) {
     geolocationError = null;
+    const prevState = store.getState();
     /** @type {WeatherLocation} */
     const nextLocation = {
       name: station.name,
@@ -1085,12 +1105,23 @@ export function createApp(options = {}) {
       lat: station.lat,
       lon: station.lon
     };
+    const locationChanged = hasLocationChanged(prevState.location, nextLocation);
     nearestStations =
       stations.length > 0
         ? findNearestStations(stations, nextLocation.lat, nextLocation.lon, 10)
         : [];
 
-    store.setState({ location: nextLocation });
+    store.setState({
+      location: nextLocation,
+      ...(locationChanged
+        ? {
+            forecast: null,
+            forecastError: null,
+            airQuality: null,
+            airQualityError: null
+          }
+        : {})
+    });
     const nextState = store.getState();
     persistPrefsFromState(nextState);
     syncUrlHash(nextState);
@@ -1469,14 +1500,17 @@ export function createApp(options = {}) {
     if (
       typeof parsed.lat === 'number' &&
       typeof parsed.lon === 'number' &&
-      (Math.abs(parsed.lat - current.location.lat) >= 0.0001 ||
-        Math.abs(parsed.lon - current.location.lon) >= 0.0001)
+      hasLocationChanged(current.location, { lat: parsed.lat, lon: parsed.lon })
     ) {
       patch.location = {
         name: parsed.name || 'Custom Location',
         lat: parsed.lat,
         lon: parsed.lon
       };
+      patch.forecast = null;
+      patch.forecastError = null;
+      patch.airQuality = null;
+      patch.airQualityError = null;
       locationChanged = true;
     }
 

@@ -1495,4 +1495,280 @@ describe('src/main.js app integration & keyboard shortcuts', () => {
 
     app.destroy();
   });
+
+  it('clears cached forecast and airQuality on selectLocation, syncWeatherToStation, and hashchange during HTTP 503 errors, while preserving them on same-city retries', async () => {
+    const stations = [
+      {
+        id: 'KTLX',
+        name: 'Oklahoma City',
+        state: 'OK',
+        county: 'Oklahoma',
+        lat: 35.3331,
+        lon: -97.2778,
+        elevM: 370,
+        type: 'WSR-88D',
+        region: 'CONUS'
+      },
+      {
+        id: 'PAHG',
+        name: 'Anchorage',
+        state: 'AK',
+        county: 'Kenai Peninsula',
+        lat: 60.7258,
+        lon: -151.3514,
+        elevM: 74,
+        type: 'WSR-88D',
+        region: 'AK'
+      }
+    ];
+
+    const okcForecast = {
+      latitude: 35.4676,
+      longitude: -97.5164,
+      elevation: 365,
+      timezone: 'America/Chicago',
+      utcOffsetSeconds: -21600,
+      pressureTrend3h: { deltaHpa: 0.4, direction: /** @type {const} */ ('steady') },
+      fetchedAtMs: Date.now(),
+      current: {
+        time: '2026-12-24T12:00',
+        interval: 900,
+        temperatureC: 30, // 86°F
+        relativeHumidity: 45,
+        apparentTemperatureC: 30,
+        isDay: true,
+        precipitationMm: 0,
+        rainMm: 0,
+        showersMm: 0,
+        snowfallCm: 0,
+        weatherCode: 0,
+        cloudCover: 5,
+        pressureMslHpa: 1016,
+        surfacePressureHpa: 972,
+        windSpeedKmh: 12,
+        windDirectionDeg: 180,
+        windGustsKmh: 18,
+        dewPointC: 16,
+        visibilityM: 16090,
+        uvIndex: 7,
+        precipitationProbability: 0
+      },
+      hourly: {
+        time: ['2026-12-24T12:00', '2026-12-24T13:00'],
+        temperatureC: [30, 31],
+        apparentTemperatureC: [30, 31],
+        relativeHumidity: [45, 43],
+        dewPointC: [16, 16],
+        precipitationProbability: [0, 0],
+        precipitationMm: [0, 0],
+        weatherCode: [0, 0],
+        windSpeedKmh: [12, 14],
+        windDirectionDeg: [180, 185],
+        windGustsKmh: [18, 20],
+        visibilityM: [16090, 16090],
+        uvIndex: [7, 8],
+        cloudCover: [5, 5],
+        pressureMslHpa: [1016, 1016],
+        isDay: [true, true]
+      },
+      daily: {
+        time: ['2026-12-24'],
+        weatherCode: [0],
+        temperatureMaxC: [32],
+        temperatureMinC: [20],
+        apparentTemperatureMaxC: [32],
+        apparentTemperatureMinC: [20],
+        sunrise: ['2026-12-24T07:35'],
+        sunset: ['2026-12-24T17:25'],
+        daylightDurationS: [35400],
+        uvIndexMax: [8],
+        precipitationSumMm: [0],
+        precipitationProbabilityMax: [0],
+        windSpeedMaxKmh: [16],
+        windGustsMaxKmh: [22],
+        windDirectionDominantDeg: [180]
+      }
+    };
+
+    const okcAirQuality = {
+      usAqi: 42,
+      category: /** @type {const} */ ('Good'),
+      dominantPollutant: { key: /** @type {const} */ ('ozone'), label: 'O₃', subIndex: 42 },
+      subIndices: {
+        pm25: 38,
+        pm10: 25,
+        ozone: 42,
+        no2: 12,
+        so2: 4,
+        co: 2
+      },
+      pollutants: {
+        pm25: 9.1,
+        pm10: 15.2,
+        ozone: 64,
+        no2: 8.4,
+        so2: 1.2,
+        co: 180
+      },
+      uvIndex: 7,
+      hourly: {
+        time: ['2026-12-24T12:00'],
+        usAqi: [42],
+        pm25: [9.1],
+        ozone: [64],
+        uvIndex: [7]
+      },
+      timezone: 'America/Chicago',
+      utcOffsetSeconds: -21600,
+      fetchedAtMs: Date.now()
+    };
+
+    const anchorageLocation = {
+      name: 'Anchorage',
+      admin1: 'Alaska',
+      country: 'United States',
+      countryCode: 'US',
+      lat: 61.2181,
+      lon: -149.9003
+    };
+
+    let failWeatherWith503 = false;
+    let weatherFetchCount = 0;
+
+    const app = createApp({
+      leaflet: RealLeaflet,
+      workerBridge: createRadarWorkerBridge({ useWorker: false }),
+      loadStationsFn: async () => /** @type {any} */ (stations),
+      fetchLiveRadarStatusesFn: async () => new Map(),
+      fetchWeatherForecastFn: async () => {
+        weatherFetchCount += 1;
+        if (failWeatherWith503) {
+          throw new Error('Open-Meteo HTTP 503 Service Unavailable');
+        }
+        return /** @type {any} */ (okcForecast);
+      },
+      fetchAirQualityFn: async () => {
+        if (failWeatherWith503) {
+          throw new Error('Open-Meteo AQ HTTP 503 Service Unavailable');
+        }
+        return /** @type {any} */ (okcAirQuality);
+      },
+      listRecentScansFn: async () => [],
+      fetchScanRangeFn: async () => new Uint8Array(0)
+    });
+
+    await app.stationsReady;
+    await vi.waitFor(() => {
+      expect(document.querySelector('[data-testid="current-location-name"]')?.textContent).toBe(
+        'Oklahoma City'
+      );
+      expect(document.querySelector('[data-testid="current-temp"]')?.textContent).toBe('86°');
+      expect(app.store.getState().airQuality?.usAqi).toBe(42);
+    });
+
+    const weatherPanel = /** @type {HTMLElement} */ (document.getElementById('weather-panel'));
+
+    // 1. Same-city re-selection (within 0.0001°) during 503 retains cached forecast
+    failWeatherWith503 = true;
+    const okcLoc = app.store.getState().location;
+    app.selectLocation({
+      ...okcLoc,
+      lat: okcLoc.lat + 0.00005,
+      lon: okcLoc.lon - 0.00005
+    });
+    await vi.waitFor(() => {
+      expect(app.store.getState().forecastError).toContain('503');
+    });
+    expect(app.store.getState().forecast).not.toBeNull();
+    expect(document.querySelector('[data-testid="current-temp"]')?.textContent).toBe('86°');
+
+    // Same-city Retry button click during 503 also retains cached forecast
+    const fetchCountBeforeRetry = weatherFetchCount;
+    const retryBtn = /** @type {HTMLButtonElement} */ (
+      document.querySelector('[data-testid="weather-error-banner"] button')
+    );
+    expect(retryBtn).not.toBeNull();
+    retryBtn.click();
+    await vi.waitFor(() => {
+      expect(weatherFetchCount).toBeGreaterThan(fetchCountBeforeRetry);
+      expect(app.store.getState().forecastLoading).toBe(false);
+    });
+    expect(app.store.getState().forecast).not.toBeNull();
+    expect(document.querySelector('[data-testid="current-temp"]')?.textContent).toBe('86°');
+
+    // 2. selectLocation to Anchorage during 503 clears forecast & airQuality and omits 86°
+    app.selectLocation(anchorageLocation);
+    expect(app.store.getState().forecast).toBeNull();
+    expect(app.store.getState().airQuality).toBeNull();
+    await vi.waitFor(() => {
+      expect(app.store.getState().forecastLoading).toBe(false);
+      expect(app.store.getState().forecastError).toContain('503');
+    });
+    expect(app.store.getState().forecast).toBeNull();
+    expect(app.store.getState().airQuality).toBeNull();
+    expect(document.querySelector('[data-testid="current-location-name"]')?.textContent).toBe(
+      'Anchorage'
+    );
+    expect(weatherPanel.textContent).toContain('Unable to load current conditions.');
+    expect(weatherPanel.textContent).not.toContain('86°');
+
+    // Restore Oklahoma City forecast (86°F) before testing syncWeatherToStation
+    failWeatherWith503 = false;
+    app.selectLocation(okcLoc);
+    await vi.waitFor(() => {
+      expect(document.querySelector('[data-testid="current-location-name"]')?.textContent).toBe(
+        'Oklahoma City'
+      );
+      expect(document.querySelector('[data-testid="current-temp"]')?.textContent).toBe('86°');
+      expect(app.store.getState().airQuality?.usAqi).toBe(42);
+    });
+
+    // 3. syncWeatherToStation to Anchorage (PAHG) during 503 clears forecast & airQuality and omits 86°
+    failWeatherWith503 = true;
+    app.syncWeatherToStation(/** @type {any} */ (stations[1]));
+    expect(app.store.getState().forecast).toBeNull();
+    expect(app.store.getState().airQuality).toBeNull();
+    await vi.waitFor(() => {
+      expect(app.store.getState().forecastLoading).toBe(false);
+      expect(app.store.getState().forecastError).toContain('503');
+    });
+    expect(app.store.getState().forecast).toBeNull();
+    expect(app.store.getState().airQuality).toBeNull();
+    expect(document.querySelector('[data-testid="current-location-name"]')?.textContent).toBe(
+      'Anchorage'
+    );
+    expect(weatherPanel.textContent).toContain('Unable to load current conditions.');
+    expect(weatherPanel.textContent).not.toContain('86°');
+
+    // Restore Oklahoma City forecast (86°F) before testing hashchange
+    failWeatherWith503 = false;
+    app.selectLocation(okcLoc);
+    await vi.waitFor(() => {
+      expect(document.querySelector('[data-testid="current-location-name"]')?.textContent).toBe(
+        'Oklahoma City'
+      );
+      expect(document.querySelector('[data-testid="current-temp"]')?.textContent).toBe('86°');
+      expect(app.store.getState().airQuality?.usAqi).toBe(42);
+    });
+
+    // 4. hashchange to Anchorage during 503 clears forecast & airQuality and omits 86°
+    failWeatherWith503 = true;
+    window.location.hash = '#site=PAHG&lat=61.2181&lon=-149.9003&name=Anchorage';
+    window.dispatchEvent(new HashChangeEvent('hashchange'));
+    expect(app.store.getState().forecast).toBeNull();
+    expect(app.store.getState().airQuality).toBeNull();
+    await vi.waitFor(() => {
+      expect(app.store.getState().forecastLoading).toBe(false);
+      expect(app.store.getState().forecastError).toContain('503');
+    });
+    expect(app.store.getState().forecast).toBeNull();
+    expect(app.store.getState().airQuality).toBeNull();
+    expect(document.querySelector('[data-testid="current-location-name"]')?.textContent).toBe(
+      'Anchorage'
+    );
+    expect(weatherPanel.textContent).toContain('Unable to load current conditions.');
+    expect(weatherPanel.textContent).not.toContain('86°');
+
+    app.destroy();
+  });
 });
