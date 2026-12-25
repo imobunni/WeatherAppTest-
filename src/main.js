@@ -137,6 +137,26 @@ function prependRecentSite(current, icao) {
 }
 
 /**
+ * Safely resolve the Storage instance for app persistence, catching
+ * SecurityError or similar exceptions thrown when reading `win.localStorage`
+ * in sandboxed iframes or strict privacy modes.
+ * @param {Window} win
+ * @param {Storage | null | undefined} explicitStorage
+ * @returns {Storage | null}
+ */
+function resolveAppStorage(win, explicitStorage) {
+  if (explicitStorage !== undefined) {
+    return explicitStorage ?? null;
+  }
+  try {
+    const localStorage = win?.localStorage;
+    return localStorage ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Create and start the ATMOS Weather & NEXRAD Radar application controller.
  * @param {{
  *   document?: Document,
@@ -159,12 +179,7 @@ function prependRecentSite(current, icao) {
 export function createApp(options = {}) {
   const doc = options.document ?? document;
   const win = options.window ?? window;
-  const storage =
-    options.storage !== undefined
-      ? options.storage
-      : typeof win.localStorage !== 'undefined'
-        ? win.localStorage
-        : null;
+  const storage = resolveAppStorage(win, options.storage);
 
   const boundFetch =
     typeof win.fetch === 'function'
