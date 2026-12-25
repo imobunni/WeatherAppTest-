@@ -1495,4 +1495,444 @@ describe('src/main.js app integration & keyboard shortcuts', () => {
 
     app.destroy();
   });
+
+  it('prefetches historical radar frames with bounded concurrency (2..3 in-flight) and caches all frames', async () => {
+    const stations = [
+      {
+        id: 'KTLX',
+        name: 'Oklahoma City',
+        state: 'OK',
+        county: 'Oklahoma',
+        lat: 35.3331,
+        lon: -97.2778,
+        elevM: 370,
+        type: 'WSR-88D',
+        region: 'CONUS'
+      }
+    ];
+    const synth = buildSyntheticSplitCutVolume('KTLX');
+    const minutes = [10, 20, 30, 40, 50, 60];
+    const scans = minutes.map((m, i) => {
+      const hh = m === 60 ? '12' : '11';
+      const mm = m === 60 ? '00' : String(m).padStart(2, '0');
+      return {
+        key: `2026/12/24/KTLX/KTLX20261224_${hh}${mm}00_V06`,
+        url: `https://unidata-nexrad-level2.s3.amazonaws.com/2026/12/24/KTLX/KTLX20261224_${hh}${mm}00_V06`,
+        icao: 'KTLX',
+        size: synth.fullBytes.byteLength,
+        lastModifiedIso: `2026-12-24T${hh}:${mm}:30Z`,
+        scanTimeMs: Date.UTC(2026, 11, 24, 11, 10 + i * 10, 0)
+      };
+    });
+
+    let inFlightPrefetches = 0;
+    let peakInFlightPrefetches = 0;
+    /** @type {string[]} */
+    const prefetchStartOrder = [];
+    /** @type {Map<string, () => void>} */
+    const deferredByKey = new Map();
+    let processCalls = 0;
+
+    const baseBridge = createRadarWorkerBridge({ useWorker: false });
+    /** @type {typeof baseBridge} */
+    const trackedBridge = {
+      ...baseBridge,
+      async processScan(params) {
+        processCalls += 1;
+        const res = await baseBridge.processScan(params);
+        const match = scans.find((s) => s.key === params.volumeKey);
+        if (match && res.sweep) {
+          res.sweep.scanTimeMs = match.scanTimeMs;
+        }
+        return res;
+      }
+    };
+
+    const app = createApp({
+      leaflet: RealLeaflet,
+      workerBridge: trackedBridge,
+      loadStationsFn: async () => /** @type {any} */ (stations),
+      fetchLiveRadarStatusesFn: async () => new Map(),
+      fetchWeatherForecastFn: async () => {
+        throw new Error('Weather offline');
+      },
+      fetchAirQualityFn: async () => {
+        throw new Error('AQ offline');
+      },
+      listRecentScansFn: async () => scans,
+      fetchScanRangeFn: async (scan, start, end) => {
+        if (scan.key === scans[5].key) {
+          return synth.fullBytes.subarray(start, end + 1);
+        }
+        prefetchStartOrder.push(scan.key);
+        inFlightPrefetches += 1;
+        peakInFlightPrefetches = Math.max(peakInFlightPrefetches, inFlightPrefetches);
+        try {
+          await new Promise((resolve) => {
+            deferredByKey.set(scan.key, () => resolve(undefined));
+          });
+          return synth.fullBytes.subarray(start, end + 1);
+        } finally {
+          inFlightPrefetches -= 1;
+        }
+      }
+    });
+
+    await app.stationsReady;
+
+    // Wait for initial batch of bounded concurrent prefetches (indices 4, 3, 2)
+    await vi.waitFor(() => {
+      expect(deferredByKey.size).toBe(3);
+    });
+    expect(peakInFlightPrefetches).toBeGreaterThanOrEqual(2);
+    expect(peakInFlightPrefetches).toBeLessThanOrEqual(3);
+    expect(prefetchStartOrder).toEqual([scans[4].key, scans[3].key, scans[2].key]);
+
+    // Release frame 4 -> frame 1 should start while frames 3 and 2 remain in-flight
+    deferredByKey.get(scans[4].key)?.();
+    await vi.waitFor(() => {
+      expect(deferredByKey.has(scans[1].key)).toBe(true);
+    });
+    expect(peakInFlightPrefetches).toBeLessThanOrEqual(3);
+
+    // Release frame 3 -> frame 0 should start
+    deferredByKey.get(scans[3].key)?.();
+    await vi.waitFor(() => {
+      expect(deferredByKey.has(scans[0].key)).toBe(true);
+    });
+    expect(peakInFlightPrefetches).toBeLessThanOrEqual(3);
+
+    // Release remaining in-flight frames
+    deferredByKey.get(scans[2].key)?.();
+    deferredByKey.get(scans[1].key)?.();
+    deferredByKey.get(scans[0].key)?.();
+
+    await vi.waitFor(() => {
+      expect(processCalls).toBe(6);
+    });
+
+    // Stepping backward through all 5 historical frames must hit cache with zero extra decodes
+    const prevBtn = /** @type {HTMLButtonElement} */ (
+      document.querySelector('[data-testid="radar-prev-frame-btn"]')
+    );
+    for (let step = 0; step < 5; step++) {
+      prevBtn.click();
+    }
+    await vi.waitFor(() => {
+      expect(document.querySelector('.radar-frame-counter')?.textContent).toBe('1 / 6');
+      expect(document.querySelector('[data-testid="radar-scan-meta"]')?.textContent).toContain('11:10 UTC');
+    });
+    expect(processCalls).toBe(6);
+
+    app.destroy();
+  });
+
+  it('cancels concurrent prefetches on site switch via activeLoadToken and AbortSignal', async () => {
+    const stations = [
+      {
+        id: 'KTLX',
+        name: 'Oklahoma City',
+        state: 'OK',
+        county: 'Oklahoma',
+        lat: 35.3331,
+        lon: -97.2778,
+        elevM: 370,
+        type: 'WSR-88D',
+        region: 'CONUS'
+      },
+      {
+        id: 'KAMX',
+        name: 'Miami',
+        state: 'FL',
+        county: 'Miami-Dade',
+        lat: 25.6111,
+        lon: -80.4128,
+        elevM: 4,
+        type: 'WSR-88D',
+        region: 'CONUS'
+      }
+    ];
+    const synthKtlx = buildSyntheticSplitCutVolume('KTLX');
+    const synthKamx = buildSyntheticSplitCutVolume('KAMX');
+
+    const makeScans = (/** @type {string} */ icao, /** @type {number} */ size) =>
+      [10, 20, 30, 40, 50, 60].map((m, i) => {
+        const hh = m === 60 ? '12' : '11';
+        const mm = m === 60 ? '00' : String(m).padStart(2, '0');
+        return {
+          key: `2026/12/24/${icao}/${icao}20261224_${hh}${mm}00_V06`,
+          url: `https://unidata-nexrad-level2.s3.amazonaws.com/2026/12/24/${icao}/${icao}20261224_${hh}${mm}00_V06`,
+          icao,
+          size,
+          lastModifiedIso: `2026-12-24T${hh}:${mm}:30Z`,
+          scanTimeMs: Date.UTC(2026, 11, 24, 11, 10 + i * 10, 0)
+        };
+      });
+
+    const ktlxScans = makeScans('KTLX', synthKtlx.fullBytes.byteLength);
+    const kamxScans = makeScans('KAMX', synthKamx.fullBytes.byteLength);
+
+    /** @type {string[]} */
+    const ktlxPrefetchRequested = [];
+    /** @type {AbortSignal[]} */
+    const ktlxPrefetchSignals = [];
+    /** @type {Map<string, () => void>} */
+    const ktlxDeferred = new Map();
+
+    const app = createApp({
+      leaflet: RealLeaflet,
+      workerBridge: createRadarWorkerBridge({ useWorker: false }),
+      loadStationsFn: async () => /** @type {any} */ (stations),
+      fetchLiveRadarStatusesFn: async () => new Map(),
+      fetchWeatherForecastFn: async () => {
+        throw new Error('Weather offline');
+      },
+      fetchAirQualityFn: async () => {
+        throw new Error('AQ offline');
+      },
+      listRecentScansFn: async (icao) => (icao === 'KAMX' ? kamxScans : ktlxScans),
+      fetchScanRangeFn: async (scan, start, end, opts) => {
+        if (scan.icao === 'KAMX') {
+          return synthKamx.fullBytes.subarray(start, end + 1);
+        }
+        if (scan.key === ktlxScans[5].key) {
+          return synthKtlx.fullBytes.subarray(start, end + 1);
+        }
+        ktlxPrefetchRequested.push(scan.key);
+        if (opts?.signal) {
+          ktlxPrefetchSignals.push(opts.signal);
+        }
+        await new Promise((resolve) => {
+          ktlxDeferred.set(scan.key, () => resolve(undefined));
+        });
+        return synthKtlx.fullBytes.subarray(start, end + 1);
+      }
+    });
+
+    await app.stationsReady;
+    await vi.waitFor(() => {
+      expect(ktlxDeferred.size).toBe(3);
+    });
+
+    // Switch radar site while 3 KTLX prefetches are in-flight
+    app.selectRadarSite('KAMX');
+
+    await vi.waitFor(() => {
+      expect(document.querySelector('[data-testid="radar-scan-meta"]')?.textContent).toContain('KAMX');
+    });
+
+    // Every in-flight KTLX prefetch signal must be aborted
+    expect(ktlxPrefetchSignals.length).toBe(3);
+    expect(ktlxPrefetchSignals.every((s) => s.aborted)).toBe(true);
+
+    // Even if those stale KTLX promises resolve late, no further KTLX frames (indices 1, 0) are requested
+    for (const resolve of ktlxDeferred.values()) {
+      resolve();
+    }
+    await new Promise((resolve) => setTimeout(resolve, 25));
+
+    expect(ktlxPrefetchRequested).toEqual([ktlxScans[4].key, ktlxScans[3].key, ktlxScans[2].key]);
+    expect(app.store.getState().radarSiteId).toBe('KAMX');
+    expect(document.querySelector('[data-testid="radar-scan-meta"]')?.textContent).toContain('KAMX');
+
+    app.destroy();
+  });
+
+  it('stops concurrent prefetches and discards stale results on product change via loopRenderGeneration', async () => {
+    const stations = [
+      {
+        id: 'KTLX',
+        name: 'Oklahoma City',
+        state: 'OK',
+        county: 'Oklahoma',
+        lat: 35.3331,
+        lon: -97.2778,
+        elevM: 370,
+        type: 'WSR-88D',
+        region: 'CONUS'
+      }
+    ];
+    const synth = buildSyntheticSplitCutVolume('KTLX');
+    const scans = [10, 20, 30, 40, 50, 60].map((m, i) => {
+      const hh = m === 60 ? '12' : '11';
+      const mm = m === 60 ? '00' : String(m).padStart(2, '0');
+      return {
+        key: `2026/12/24/KTLX/KTLX20261224_${hh}${mm}00_V06`,
+        url: `https://unidata-nexrad-level2.s3.amazonaws.com/2026/12/24/KTLX/KTLX20261224_${hh}${mm}00_V06`,
+        icao: 'KTLX',
+        size: synth.fullBytes.byteLength,
+        lastModifiedIso: `2026-12-24T${hh}:${mm}:30Z`,
+        scanTimeMs: Date.UTC(2026, 11, 24, 11, 10 + i * 10, 0)
+      };
+    });
+
+    /** @type {string[]} */
+    const prefetchFetched = [];
+    /** @type {Map<string, () => void>} */
+    const deferredByKey = new Map();
+    /** @type {Array<{ volumeKey: string, product: string }>} */
+    const processHistory = [];
+
+    const baseBridge = createRadarWorkerBridge({ useWorker: false });
+    /** @type {typeof baseBridge} */
+    const trackedBridge = {
+      ...baseBridge,
+      async processScan(params) {
+        processHistory.push({ volumeKey: params.volumeKey, product: params.product });
+        return baseBridge.processScan(params);
+      }
+    };
+
+    const app = createApp({
+      leaflet: RealLeaflet,
+      workerBridge: trackedBridge,
+      loadStationsFn: async () => /** @type {any} */ (stations),
+      fetchLiveRadarStatusesFn: async () => new Map(),
+      fetchWeatherForecastFn: async () => {
+        throw new Error('Weather offline');
+      },
+      fetchAirQualityFn: async () => {
+        throw new Error('AQ offline');
+      },
+      listRecentScansFn: async () => scans,
+      fetchScanRangeFn: async (scan, start, end) => {
+        if (scan.key === scans[5].key) {
+          return synth.fullBytes.subarray(start, end + 1);
+        }
+        prefetchFetched.push(scan.key);
+        await new Promise((resolve) => {
+          deferredByKey.set(scan.key, () => resolve(undefined));
+        });
+        return synth.fullBytes.subarray(start, end + 1);
+      }
+    });
+
+    await app.stationsReady;
+    await vi.waitFor(() => {
+      expect(deferredByKey.size).toBe(3);
+    });
+
+    // Switch product from REF -> VEL while 3 REF prefetches are in-flight
+    const velBtn = /** @type {HTMLButtonElement} */ (
+      document.querySelector('[data-testid="radar-product-VEL"]')
+    );
+    velBtn.click();
+
+    await vi.waitFor(() => {
+      expect(app.store.getState().radarProduct).toBe('VEL');
+      expect(
+        processHistory.some((p) => p.volumeKey === scans[5].key && p.product === 'VEL')
+      ).toBe(true);
+    });
+
+    // Release the 3 stale REF fetches -> workers must stop without pulling indices 1 or 0
+    for (const resolve of deferredByKey.values()) {
+      resolve();
+    }
+    await new Promise((resolve) => setTimeout(resolve, 25));
+
+    expect(prefetchFetched).toEqual([scans[4].key, scans[3].key, scans[2].key]);
+
+    // Stepping Prev to frame 4 must decode VEL on demand rather than serving stale REF from cache
+    const prevBtn = /** @type {HTMLButtonElement} */ (
+      document.querySelector('[data-testid="radar-prev-frame-btn"]')
+    );
+    prevBtn.click();
+
+    await vi.waitFor(() => {
+      expect(
+        processHistory.some((p) => p.volumeKey === scans[4].key && p.product === 'VEL')
+      ).toBe(true);
+    });
+
+    app.destroy();
+  });
+
+  it('tolerates a non-fatal single-frame fetch failure without interrupting sibling prefetch workers', async () => {
+    const stations = [
+      {
+        id: 'KTLX',
+        name: 'Oklahoma City',
+        state: 'OK',
+        county: 'Oklahoma',
+        lat: 35.3331,
+        lon: -97.2778,
+        elevM: 370,
+        type: 'WSR-88D',
+        region: 'CONUS'
+      }
+    ];
+    const synth = buildSyntheticSplitCutVolume('KTLX');
+    const scans = [10, 20, 30, 40, 50, 60].map((m, i) => {
+      const hh = m === 60 ? '12' : '11';
+      const mm = m === 60 ? '00' : String(m).padStart(2, '0');
+      return {
+        key: `2026/12/24/KTLX/KTLX20261224_${hh}${mm}00_V06`,
+        url: `https://unidata-nexrad-level2.s3.amazonaws.com/2026/12/24/KTLX/KTLX20261224_${hh}${mm}00_V06`,
+        icao: 'KTLX',
+        size: synth.fullBytes.byteLength,
+        lastModifiedIso: `2026-12-24T${hh}:${mm}:30Z`,
+        scanTimeMs: Date.UTC(2026, 11, 24, 11, 10 + i * 10, 0)
+      };
+    });
+
+    let processCalls = 0;
+    const baseBridge = createRadarWorkerBridge({ useWorker: false });
+    /** @type {typeof baseBridge} */
+    const trackedBridge = {
+      ...baseBridge,
+      async processScan(params) {
+        processCalls += 1;
+        const res = await baseBridge.processScan(params);
+        const match = scans.find((s) => s.key === params.volumeKey);
+        if (match && res.sweep) {
+          res.sweep.scanTimeMs = match.scanTimeMs;
+        }
+        return res;
+      }
+    };
+
+    const app = createApp({
+      leaflet: RealLeaflet,
+      workerBridge: trackedBridge,
+      loadStationsFn: async () => /** @type {any} */ (stations),
+      fetchLiveRadarStatusesFn: async () => new Map(),
+      fetchWeatherForecastFn: async () => {
+        throw new Error('Weather offline');
+      },
+      fetchAirQualityFn: async () => {
+        throw new Error('AQ offline');
+      },
+      listRecentScansFn: async () => scans,
+      fetchScanRangeFn: async (scan, start, end) => {
+        if (scan.key === scans[3].key) {
+          throw new Error('HTTP 503 Service Unavailable');
+        }
+        return synth.fullBytes.subarray(start, end + 1);
+      }
+    });
+
+    await app.stationsReady;
+
+    // Frame 5 (newest) + frames 4, 2, 1, 0 must all decode (5 total) despite frame 3 failing
+    await vi.waitFor(() => {
+      expect(processCalls).toBe(5);
+    });
+    expect(app.store.getState().radarError).toBeNull();
+
+    // Stepping to frame 0 via slider must hit cache with zero extra decodes
+    const slider = /** @type {HTMLInputElement} */ (
+      document.querySelector('[data-testid="radar-frame-slider"]')
+    );
+    slider.value = '0';
+    slider.dispatchEvent(new Event('input', { bubbles: true }));
+
+    await vi.waitFor(() => {
+      expect(document.querySelector('.radar-frame-counter')?.textContent).toBe('1 / 6');
+      expect(document.querySelector('[data-testid="radar-scan-meta"]')?.textContent).toContain('11:10 UTC');
+    });
+    expect(processCalls).toBe(5);
+
+    app.destroy();
+  });
 });
