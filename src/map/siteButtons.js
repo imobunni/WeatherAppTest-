@@ -5,6 +5,7 @@
  *   UnitSystem,
  *   WeatherLocation
  * } from '../state/types.js'
+ * @import { LiveAnnouncer } from '../ui/liveAnnouncer.js'
  */
 
 const EARTH_RADIUS_KM = 6371.0088;
@@ -107,6 +108,7 @@ function formatDistance(km, units) {
  * @property {(icao: string) => void} onSelectSite
  * @property {(station: NexradStation) => void} onSyncWeather
  * @property {(autoSync: boolean) => void} onToggleAutoSync
+ * @property {LiveAnnouncer | null} [announcer]
  * @property {typeof L} [leaflet]
  *
  * @typedef {Object} SiteButtonsController
@@ -135,7 +137,8 @@ export function createSiteButtonsController(opts) {
     stations = [],
     onSelectSite,
     onSyncWeather,
-    onToggleAutoSync
+    onToggleAutoSync,
+    announcer = null
   } = opts;
   const leaflet = resolveLeaflet(opts.leaflet);
 
@@ -154,6 +157,9 @@ export function createSiteButtonsController(opts) {
   let highlightedIndex = 0;
   let showAllMarkers = false;
   let dismissedSyncKey = '';
+  let wasSyncVisible = false;
+  let lastSyncAnnouncementText = '';
+  let lastEmptyFilterAnnounced = false;
   /** @type {SiteButtonsUpdateParams | null} */
   let lastParams = null;
   /** @type {Array<{ station: NexradStation, distanceKm: number }>} */
@@ -257,6 +263,7 @@ export function createSiteButtonsController(opts) {
   // --- Bidirectional City <-> Radar Sync Chip ---
   const syncChipEl = document.createElement('div');
   syncChipEl.className = 'radar-sync-chip';
+  syncChipEl.setAttribute('role', 'status');
   syncChipEl.hidden = true;
 
   const syncBtn = document.createElement('button');
@@ -610,10 +617,23 @@ export function createSiteButtonsController(opts) {
     if (filteredRows.length === 0) {
       const emptyEl = document.createElement('div');
       emptyEl.className = 'radar-site-empty';
+      emptyEl.setAttribute('role', 'status');
       emptyEl.textContent = 'No matching NEXRAD stations';
       listboxEl.appendChild(emptyEl);
       filterInput.removeAttribute('aria-activedescendant');
+      if (popoverOpen && !lastEmptyFilterAnnounced) {
+        lastEmptyFilterAnnounced = true;
+        announcer?.announcePolite('No matching NEXRAD stations', {
+          key: 'radar:station-filter-empty',
+          debounceMs: 150
+        });
+      }
       return;
+    }
+
+    if (lastEmptyFilterAnnounced) {
+      lastEmptyFilterAnnounced = false;
+      announcer?.clearKey('radar:station-filter-empty');
     }
 
     for (let i = 0; i < filteredRows.length; i++) {
@@ -692,6 +712,10 @@ export function createSiteButtonsController(opts) {
       filterQuery = '';
       filterInput.value = '';
       filterInput.removeAttribute('aria-activedescendant');
+      if (lastEmptyFilterAnnounced) {
+        lastEmptyFilterAnnounced = false;
+        announcer?.clearKey('radar:station-filter-empty');
+      }
       if (cfg.restoreFocus) {
         allSitesBtn.focus();
       }
@@ -739,13 +763,34 @@ export function createSiteButtonsController(opts) {
         !isDismissed;
 
       if (shouldShowSync) {
-        syncBtn.textContent = `Radar: ${activeStation.id} (${activeStation.name}, ${activeStation.state}) · Load weather here`;
+        const syncText = `Radar: ${activeStation.id} (${activeStation.name}, ${activeStation.state}) · Load weather here`;
+        if (syncBtn.textContent !== syncText) {
+          syncBtn.textContent = syncText;
+        }
         syncChipEl.hidden = false;
+        if (!wasSyncVisible || lastSyncAnnouncementText !== syncText) {
+          wasSyncVisible = true;
+          lastSyncAnnouncementText = syncText;
+          announcer?.announcePolite(syncText, {
+            key: 'radar:sync-prompt',
+            debounceMs: 150
+          });
+        }
       } else {
         syncChipEl.hidden = true;
+        if (wasSyncVisible) {
+          wasSyncVisible = false;
+          lastSyncAnnouncementText = '';
+          announcer?.clearKey('radar:sync-prompt');
+        }
       }
     } else {
       syncChipEl.hidden = true;
+      if (wasSyncVisible) {
+        wasSyncVisible = false;
+        lastSyncAnnouncementText = '';
+        announcer?.clearKey('radar:sync-prompt');
+      }
     }
 
     const nearestRow = sortedStations[0] ?? null;
@@ -843,6 +888,11 @@ export function createSiteButtonsController(opts) {
     const lon = lastParams.location?.lon ?? -97.5164;
     dismissedSyncKey = `${lastParams.activeSiteId}:${lat.toFixed(3)},${lon.toFixed(3)}`;
     syncChipEl.hidden = true;
+    if (wasSyncVisible) {
+      wasSyncVisible = false;
+      lastSyncAnnouncementText = '';
+      announcer?.clearKey('radar:sync-prompt');
+    }
   };
 
   const handleDocumentPointerDown = (/** @type {Event} */ ev) => {
@@ -953,6 +1003,11 @@ export function createSiteButtonsController(opts) {
     if (rootEl.parentNode) {
       rootEl.parentNode.removeChild(rootEl);
     }
+    wasSyncVisible = false;
+    lastSyncAnnouncementText = '';
+    lastEmptyFilterAnnounced = false;
+    announcer?.clearKey('radar:sync-prompt');
+    announcer?.clearKey('radar:station-filter-empty');
     lastParams = null;
   }
 

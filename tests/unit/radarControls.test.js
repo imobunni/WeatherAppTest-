@@ -275,4 +275,65 @@ describe('src/ui/radarControls.js', () => {
 
     controls.destroy();
   });
+
+  it('omits aria-live on scanMetaEl, stays silent on frame/age ticks, and announces user-initiated product, tilt, and play/pause actions', () => {
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const announcePolite = vi.fn();
+    const announcer = {
+      announce: vi.fn(),
+      announcePolite,
+      announceAssertive: vi.fn(),
+      clearKey: vi.fn(),
+      cancelPending: vi.fn(),
+      getRegions: vi.fn(),
+      destroy: vi.fn()
+    };
+
+    const cb = makeCallbacks();
+    const controls = createRadarControls(host, cb, { announcer: /** @type {any} */ (announcer) });
+    const baseState = makeRadarState({ frameIndex: 0, frameCount: 6, isPlaying: false });
+    controls.update(baseState);
+
+    const meta = host.querySelector('[data-testid="radar-scan-meta"]');
+    expect(meta?.hasAttribute('aria-live')).toBe(false);
+    expect(announcePolite).not.toHaveBeenCalled();
+
+    // Simulate rapid playback frame ticks and 30-second age ticks -> zero announcements
+    for (let i = 1; i < 6; i++) {
+      controls.update(
+        makeRadarState({
+          frameIndex: i,
+          frameCount: 6,
+          isPlaying: true,
+          nowMs: baseState.nowMs + i * 30_000
+        })
+      );
+    }
+    expect(announcePolite).not.toHaveBeenCalled();
+
+    // User-initiated product switch -> one polite announcement
+    /** @type {HTMLButtonElement} */ (host.querySelector('[data-testid="radar-product-VEL"]')).click();
+    expect(announcePolite).toHaveBeenCalledTimes(1);
+    expect(announcePolite).toHaveBeenLastCalledWith('Radar product: Base Velocity (kt)', { key: 'radar:product' });
+
+    // User-initiated elevation tilt switch -> one polite announcement
+    const tiltSelect = /** @type {HTMLSelectElement} */ (host.querySelector('[data-testid="radar-tilt-select"]'));
+    tiltSelect.value = '2';
+    tiltSelect.dispatchEvent(new Event('change', { bubbles: true }));
+    expect(announcePolite).toHaveBeenCalledTimes(2);
+    expect(announcePolite).toHaveBeenLastCalledWith('Radar elevation tilt: 1.5°', { key: 'radar:tilt' });
+
+    // User-initiated pause & play -> one polite announcement each
+    /** @type {HTMLButtonElement} */ (host.querySelector('[data-testid="radar-play-btn"]')).click();
+    expect(announcePolite).toHaveBeenCalledTimes(3);
+    expect(announcePolite).toHaveBeenLastCalledWith('Radar loop paused', { key: 'radar:playback', force: true });
+
+    controls.update(makeRadarState({ isPlaying: false, frameCount: 6 }));
+    /** @type {HTMLButtonElement} */ (host.querySelector('[data-testid="radar-play-btn"]')).click();
+    expect(announcePolite).toHaveBeenCalledTimes(4);
+    expect(announcePolite).toHaveBeenLastCalledWith('Radar loop playing', { key: 'radar:playback', force: true });
+
+    controls.destroy();
+  });
 });

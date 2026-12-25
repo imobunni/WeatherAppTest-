@@ -700,5 +700,148 @@ describe('Weather UI Modules (weatherPanel, searchHeader, statusBanner)', () => 
 
       ctrl.destroy();
     });
+
+    it('reconciles banners by stable key across unrelated updates, preserves DOM identity, and routes polite vs assertive announcements', () => {
+      const bannerHost = document.createElement('div');
+      const weatherHost = document.createElement('div');
+      document.body.append(bannerHost, weatherHost);
+
+      const announcePolite = vi.fn();
+      const announceAssertive = vi.fn();
+      const clearKey = vi.fn();
+      const announcer = {
+        announce: vi.fn(),
+        announcePolite,
+        announceAssertive,
+        clearKey,
+        cancelPending: vi.fn(),
+        getRegions: vi.fn(),
+        destroy: vi.fn()
+      };
+
+      const ctrl = createStatusBannerController(
+        { bannerHostEl: bannerHost, weatherContainerEl: weatherHost, announcer: /** @type {any} */ (announcer) },
+        { onRetryWeather: vi.fn(), onRetryRadar: vi.fn() }
+      );
+
+      const state = createInitialState({ hash: '' });
+      state.isOffline = true;
+      state.forecastError = 'HTTP 500';
+      state.geolocationError = 'Location denied';
+      state.radarError = 'S3 503';
+      ctrl.update(state);
+
+      const offlineNode = bannerHost.querySelector('[data-testid="offline-banner"]');
+      const forecastNode = bannerHost.querySelector('[data-testid="weather-error-banner"]');
+      const geoNode = bannerHost.querySelector('[data-testid="geolocation-error-banner"]');
+      const radarNode = bannerHost.querySelector('[data-testid="radar-error-banner"]');
+
+      expect(offlineNode).not.toBeNull();
+      expect(forecastNode).not.toBeNull();
+      expect(geoNode).not.toBeNull();
+      expect(radarNode).not.toBeNull();
+
+      expect(announcePolite).toHaveBeenCalledWith('Offline — showing last cached weather and radar data.', { key: 'banner:offline' });
+      expect(announcePolite).toHaveBeenCalledWith('Location denied', { key: 'banner:geolocationError' });
+      expect(announceAssertive).toHaveBeenCalledWith('Weather forecast unavailable: HTTP 500', { key: 'banner:forecastError' });
+      expect(announceAssertive).toHaveBeenCalledWith('Radar data unavailable: S3 503', { key: 'banner:radarError' });
+
+      announcePolite.mockClear();
+      announceAssertive.mockClear();
+
+      // Unrelated state updates (theme, units, radar product) must preserve exact DOM nodes and emit zero announcements
+      ctrl.update({ ...state, theme: 'light', units: 'metric', radarProduct: 'VEL' });
+      expect(bannerHost.querySelector('[data-testid="offline-banner"]')).toBe(offlineNode);
+      expect(bannerHost.querySelector('[data-testid="weather-error-banner"]')).toBe(forecastNode);
+      expect(bannerHost.querySelector('[data-testid="geolocation-error-banner"]')).toBe(geoNode);
+      expect(bannerHost.querySelector('[data-testid="radar-error-banner"]')).toBe(radarNode);
+      expect(announcePolite).not.toHaveBeenCalled();
+      expect(announceAssertive).not.toHaveBeenCalled();
+
+      // Updating forecastError text mutates in place and announces assertively once
+      ctrl.update({ ...state, forecastError: 'Network timeout' });
+      expect(bannerHost.querySelector('[data-testid="weather-error-banner"]')).toBe(forecastNode);
+      expect(forecastNode?.textContent).toContain('Network timeout');
+      expect(announceAssertive).toHaveBeenCalledTimes(1);
+      expect(announceAssertive).toHaveBeenCalledWith('Weather forecast unavailable: Network timeout', { key: 'banner:forecastError' });
+
+      // Clearing forecastError updates geolocationError's data-testid in place without re-announcing geolocationError
+      announcePolite.mockClear();
+      ctrl.update({ ...state, forecastError: null });
+      expect(bannerHost.querySelector('[data-testid="weather-error-banner"]')).toBe(geoNode);
+      expect(clearKey).toHaveBeenCalledWith('banner:forecastError');
+      expect(announcePolite).not.toHaveBeenCalled();
+
+      // showWeatherSkeleton exposes role="status" for WCAG 4.1.2 / 4.1.3 compliance
+      ctrl.showWeatherSkeleton(weatherHost);
+      const skeleton = weatherHost.querySelector('.skeleton-wrap');
+      expect(skeleton?.getAttribute('role')).toBe('status');
+      expect(skeleton?.getAttribute('aria-label')).toBe('Loading weather forecast');
+
+      ctrl.destroy();
+    });
+
+    it('exposes role="status" on .skeleton-wrap and .weather-refresh-strip and announces refresh transitions politely without moving focus', () => {
+      const host = document.createElement('div');
+      const focusBtn = document.createElement('button');
+      document.body.append(focusBtn, host);
+      focusBtn.focus();
+
+      const announcePolite = vi.fn();
+      const clearKey = vi.fn();
+      const announcer = {
+        announce: vi.fn(),
+        announcePolite,
+        announceAssertive: vi.fn(),
+        clearKey,
+        cancelPending: vi.fn(),
+        getRegions: vi.fn(),
+        destroy: vi.fn()
+      };
+
+      const panel = createWeatherPanel(
+        host,
+        { onToggleFavorite: vi.fn(), onFocusRadarSite: vi.fn() },
+        { announcer: /** @type {any} */ (announcer) }
+      );
+
+      // Initial skeleton loading
+      const initialState = { ...createInitialState({ hash: '' }), forecast: null, forecastLoading: true, forecastError: null };
+      panel.update(initialState);
+      const skeleton = host.querySelector('.skeleton-wrap');
+      expect(skeleton?.getAttribute('role')).toBe('status');
+      expect(skeleton?.getAttribute('aria-label')).toBe('Loading weather forecast');
+      expect(announcePolite).toHaveBeenCalledWith('Loading weather forecast', { key: 'weather:loading' });
+      expect(document.activeElement).toBe(focusBtn);
+
+      // Forecast loads
+      const loadedState = {
+        ...initialState,
+        forecast: makeForecastFixture(),
+        airQuality: makeAirQualityFixture(),
+        forecastLoading: false
+      };
+      panel.update(loadedState);
+      expect(clearKey).toHaveBeenCalledWith('weather:loading');
+      announcePolite.mockClear();
+
+      // Refresh starts -> .weather-refresh-strip exposes role="status" and sr-only text without aria-hidden
+      panel.update({ ...loadedState, forecastLoading: true });
+      const strip = host.querySelector('.weather-refresh-strip');
+      expect(strip).not.toBeNull();
+      expect(strip?.hasAttribute('aria-hidden')).toBe(false);
+      expect(strip?.getAttribute('role')).toBe('status');
+      expect(strip?.querySelector('.sr-only')?.textContent).toBe('Refreshing weather forecast');
+      expect(announcePolite).toHaveBeenCalledWith('Refreshing weather forecast', { key: 'weather:refresh', force: true });
+      expect(document.activeElement).toBe(focusBtn);
+
+      // Refresh completes -> announces update without shifting focus
+      panel.update({ ...loadedState, forecastLoading: false });
+      expect(host.querySelector('.weather-refresh-strip')).toBeNull();
+      expect(announcePolite).toHaveBeenCalledWith('Weather forecast updated', { key: 'weather:refresh', force: true });
+      expect(document.activeElement).toBe(focusBtn);
+
+      panel.destroy();
+    });
   });
 });

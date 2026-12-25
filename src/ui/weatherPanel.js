@@ -7,6 +7,7 @@
  *   WeatherForecastPayload,
  *   WeatherLocation
  * } from '../state/types.js'
+ * @import { LiveAnnouncer } from './liveAnnouncer.js'
  */
 
 import { getWmoInfo } from '../api/wmoCodes.js';
@@ -160,8 +161,9 @@ function createAttributionFooter() {
 function createRefreshStrip() {
   return el(
     'div',
-    { className: 'weather-refresh-strip', 'aria-hidden': 'true' },
-    el('div', { className: 'weather-refresh-bar' })
+    { className: 'weather-refresh-strip', role: 'status' },
+    el('span', { className: 'sr-only' }, 'Refreshing weather forecast'),
+    el('div', { className: 'weather-refresh-bar', 'aria-hidden': 'true' })
   );
 }
 
@@ -293,12 +295,14 @@ function snapshotsEqual(a, b, { ignoreForecastLoading = false } = {}) {
  * Mount the editorial weather briefing column (Hero, Hourly, 7/10-Day, 8 Atmospheric Tiles, Footer).
  * @param {HTMLElement} containerEl
  * @param {WeatherPanelCallbacks} callbacks
+ * @param {{ announcer?: LiveAnnouncer | null }} [options]
  * @returns {{
  *   update: (state: AppState & { nearestStation?: NexradStationWithDistance | null }) => void,
  *   destroy: () => void
  * }}
  */
-export function createWeatherPanel(containerEl, callbacks) {
+export function createWeatherPanel(containerEl, callbacks, options = {}) {
+  const announcer = options.announcer ?? null;
   /** @type {24 | 48} */
   let hourlyRange = 24;
   /** @type {Set<string>} */
@@ -307,6 +311,34 @@ export function createWeatherPanel(containerEl, callbacks) {
   let lastState = null;
   /** @type {WeatherPanelSnapshot | null} */
   let lastSnapshot = null;
+  let wasSkeletonLoading = false;
+  let wasRefreshing = false;
+
+  /**
+   * Announce initial forecast loading and background refresh start/completion transitions.
+   * @param {AppState & { nearestStation?: NexradStationWithDistance | null }} state
+   */
+  function syncLoadingAnnouncements(state) {
+    const isSkeletonLoading = !state.forecast && Boolean(state.forecastLoading) && !state.forecastError;
+    const isRefreshing = Boolean(state.forecast) && Boolean(state.forecastLoading);
+
+    if (isSkeletonLoading && !wasSkeletonLoading) {
+      announcer?.announcePolite('Loading weather forecast', { key: 'weather:loading' });
+    } else if (!isSkeletonLoading && wasSkeletonLoading) {
+      announcer?.clearKey('weather:loading');
+    }
+
+    if (isRefreshing && !wasRefreshing) {
+      announcer?.announcePolite('Refreshing weather forecast', { key: 'weather:refresh', force: true });
+    } else if (!isRefreshing && wasRefreshing) {
+      if (!state.forecastError && state.forecast !== null) {
+        announcer?.announcePolite('Weather forecast updated', { key: 'weather:refresh', force: true });
+      }
+    }
+
+    wasSkeletonLoading = isSkeletonLoading;
+    wasRefreshing = isRefreshing;
+  }
 
   /**
    * @param {AppState & { nearestStation?: NexradStationWithDistance | null }} state
@@ -314,6 +346,7 @@ export function createWeatherPanel(containerEl, callbacks) {
   function render(state) {
     lastState = state;
     lastSnapshot = takeWeatherPanelSnapshot(state);
+    syncLoadingAnnouncements(state);
     const { location, units, forecast, airQuality, airQualityError, favorites, nearestStation } = state;
 
     if (!forecast) {
@@ -323,7 +356,12 @@ export function createWeatherPanel(containerEl, callbacks) {
           containerEl.appendChild(
             el(
               'div',
-              { className: 'skeleton-wrap', 'aria-busy': 'true', 'aria-label': 'Loading weather forecast' },
+              {
+                className: 'skeleton-wrap',
+                role: 'status',
+                'aria-busy': 'true',
+                'aria-label': 'Loading weather forecast'
+              },
               el('div', { className: 'skeleton-block skeleton-hero' }),
               el('div', { className: 'skeleton-block skeleton-hourly' }),
               el('div', { className: 'skeleton-block skeleton-daily' })
@@ -1083,6 +1121,7 @@ export function createWeatherPanel(containerEl, callbacks) {
         } else if (!nextSnapshot.forecastLoading && existingStrip) {
           existingStrip.remove();
         }
+        syncLoadingAnnouncements(state);
         lastState = state;
         lastSnapshot = nextSnapshot;
         return;
@@ -1096,6 +1135,10 @@ export function createWeatherPanel(containerEl, callbacks) {
     clear(containerEl);
     lastState = null;
     lastSnapshot = null;
+    wasSkeletonLoading = false;
+    wasRefreshing = false;
+    announcer?.clearKey('weather:loading');
+    announcer?.clearKey('weather:refresh');
   }
 
   return {

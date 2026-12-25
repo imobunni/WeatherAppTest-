@@ -441,4 +441,93 @@ describe('src/map/siteButtons.js', () => {
     expect(popover.hidden).toBe(true);
     expect(document.activeElement).toBe(allBtn);
   });
+
+  it('exposes role="status" on syncChipEl and empty station filter state with debounced polite announcements', () => {
+    const stations = createStationFixture();
+    const harness = createMockLeafletHarness(4);
+    const overlayHostEl = document.createElement('div');
+    document.body.appendChild(overlayHostEl);
+    domNodes.push(overlayHostEl, harness.markerHostEl);
+
+    const announcePolite = vi.fn();
+    const clearKey = vi.fn();
+    const announcer = {
+      announce: vi.fn(),
+      announcePolite,
+      announceAssertive: vi.fn(),
+      clearKey,
+      cancelPending: vi.fn(),
+      getRegions: vi.fn(),
+      destroy: vi.fn()
+    };
+
+    const controller = createSiteButtonsController({
+      map: /** @type {any} */ (harness.map),
+      overlayHostEl,
+      stations,
+      onSelectSite: vi.fn(),
+      onSyncWeather: vi.fn(),
+      onToggleAutoSync: vi.fn(),
+      announcer: /** @type {any} */ (announcer),
+      leaflet: /** @type {any} */ (harness.mockL)
+    });
+    controllers.push(controller);
+
+    const syncChip = overlayHostEl.querySelector('.radar-sync-chip');
+    expect(syncChip?.getAttribute('role')).toBe('status');
+
+    // Switch to distant station KAMX (>40km from OKC) with autoSync=false -> sync chip appears & announces politely (debounced)
+    controller.update({
+      activeSiteId: 'KAMX',
+      location: OKC_LOCATION,
+      nearestStations: [],
+      recentSiteIds: ['KAMX'],
+      autoSync: false,
+      units: 'imperial'
+    });
+    expect(/** @type {HTMLElement} */ (syncChip).hidden).toBe(false);
+    expect(announcePolite).toHaveBeenCalledTimes(1);
+    expect(announcePolite).toHaveBeenLastCalledWith(
+      'Radar: KAMX (Miami, FL) · Load weather here',
+      { key: 'radar:sync-prompt', debounceMs: 150 }
+    );
+
+    // Unrelated re-update with same site/location -> no duplicate sync announcement
+    controller.update({
+      activeSiteId: 'KAMX',
+      location: OKC_LOCATION,
+      nearestStations: [],
+      recentSiteIds: ['KAMX'],
+      autoSync: false,
+      units: 'metric'
+    });
+    expect(announcePolite).toHaveBeenCalledTimes(1);
+
+    // Open popover and filter to zero matches -> empty element has role="status" and debounced polite announcement, focus stays on filterInput
+    const allBtn = /** @type {HTMLButtonElement} */ (
+      overlayHostEl.querySelector('[data-testid="radar-all-sites-btn"]')
+    );
+    const filterInput = /** @type {HTMLInputElement} */ (
+      overlayHostEl.querySelector('[data-testid="radar-site-filter-input"]')
+    );
+    allBtn.click();
+    expect(document.activeElement).toBe(filterInput);
+
+    filterInput.value = 'ZZZZZ';
+    filterInput.dispatchEvent(new Event('input'));
+    const emptyEl = overlayHostEl.querySelector('.radar-site-empty');
+    expect(emptyEl?.textContent).toBe('No matching NEXRAD stations');
+    expect(emptyEl?.getAttribute('role')).toBe('status');
+    expect(document.activeElement).toBe(filterInput);
+    expect(announcePolite).toHaveBeenCalledTimes(2);
+    expect(announcePolite).toHaveBeenLastCalledWith('No matching NEXRAD stations', {
+      key: 'radar:station-filter-empty',
+      debounceMs: 150
+    });
+
+    // Clearing filter back to matches clears the empty-filter key
+    filterInput.value = 'KTLX';
+    filterInput.dispatchEvent(new Event('input'));
+    expect(clearKey).toHaveBeenCalledWith('radar:station-filter-empty');
+  });
 });

@@ -1,5 +1,6 @@
 /**
  * @import { BasemapStyle, ElevationOption, RadarProduct } from '../state/types.js'
+ * @import { LiveAnnouncer } from './liveAnnouncer.js'
  */
 
 import { clear, el, formatLocalTime, formatScanAge } from './dom.js';
@@ -153,18 +154,26 @@ function formatUtcHm(epochMs) {
  * Mount the radar map top-right toolbar and bottom HUD deck + NWS legend.
  * @param {HTMLElement} overlayHostEl
  * @param {RadarControlsCallbacks} callbacks
+ * @param {{ announcer?: LiveAnnouncer | null }} [options]
  * @returns {{
  *   update: (nextState: RadarControlsState) => void,
  *   destroy: () => void
  * }}
  */
-export function createRadarControls(overlayHostEl, callbacks) {
+export function createRadarControls(overlayHostEl, callbacks, options = {}) {
+  const announcer = options.announcer ?? null;
   let mobileControlsExpanded = false;
   let lastTiltSignature = '';
   /** @type {boolean | null} */
   let lastFullscreenState = null;
   /** @type {boolean | null} */
   let lastPlayingState = null;
+  /** @type {RadarProduct | null} */
+  let currentProduct = null;
+  /** @type {number | null} */
+  let currentElevationNumber = null;
+  let currentFrameCount = 0;
+  let currentIsPlaying = false;
 
   /**
    * @param {Event} e
@@ -265,8 +274,7 @@ export function createRadarControls(overlayHostEl, callbacks) {
 
   const scanMetaEl = el('div', {
     className: 'radar-scan-meta',
-    'data-testid': 'radar-scan-meta',
-    'aria-live': 'polite'
+    'data-testid': 'radar-scan-meta'
   });
 
   const drawerToggleBtn = el(
@@ -289,11 +297,22 @@ export function createRadarControls(overlayHostEl, callbacks) {
   const metaRowEl = el('div', { className: 'radar-meta-row' }, scanMetaEl, drawerToggleBtn);
 
   // Product switcher
+  /**
+   * @param {RadarProduct} productId
+   * @param {string} title
+   */
+  function handleProductSelect(productId, title) {
+    if (currentProduct !== productId) {
+      announcer?.announcePolite(`Radar product: ${title}`, { key: 'radar:product' });
+    }
+    callbacks.onProductChange(productId);
+  }
+
   const productButtons = /** @type {Record<RadarProduct, HTMLButtonElement>} */ ({
-    REF: el('button', { type: 'button', className: 'radar-product-btn', 'data-testid': 'radar-product-REF', 'aria-pressed': 'true', title: PRODUCTS[0].title, onClick: () => callbacks.onProductChange('REF') }, 'REF'),
-    VEL: el('button', { type: 'button', className: 'radar-product-btn', 'data-testid': 'radar-product-VEL', 'aria-pressed': 'false', title: PRODUCTS[1].title, onClick: () => callbacks.onProductChange('VEL') }, 'VEL'),
-    RHO: el('button', { type: 'button', className: 'radar-product-btn', 'data-testid': 'radar-product-RHO', 'aria-pressed': 'false', title: PRODUCTS[2].title, onClick: () => callbacks.onProductChange('RHO') }, 'CC'),
-    ZDR: el('button', { type: 'button', className: 'radar-product-btn', 'data-testid': 'radar-product-ZDR', 'aria-pressed': 'false', title: PRODUCTS[3].title, onClick: () => callbacks.onProductChange('ZDR') }, 'ZDR')
+    REF: el('button', { type: 'button', className: 'radar-product-btn', 'data-testid': 'radar-product-REF', 'aria-pressed': 'true', title: PRODUCTS[0].title, onClick: () => handleProductSelect('REF', PRODUCTS[0].title) }, 'REF'),
+    VEL: el('button', { type: 'button', className: 'radar-product-btn', 'data-testid': 'radar-product-VEL', 'aria-pressed': 'false', title: PRODUCTS[1].title, onClick: () => handleProductSelect('VEL', PRODUCTS[1].title) }, 'VEL'),
+    RHO: el('button', { type: 'button', className: 'radar-product-btn', 'data-testid': 'radar-product-RHO', 'aria-pressed': 'false', title: PRODUCTS[2].title, onClick: () => handleProductSelect('RHO', PRODUCTS[2].title) }, 'CC'),
+    ZDR: el('button', { type: 'button', className: 'radar-product-btn', 'data-testid': 'radar-product-ZDR', 'aria-pressed': 'false', title: PRODUCTS[3].title, onClick: () => handleProductSelect('ZDR', PRODUCTS[3].title) }, 'ZDR')
   });
 
   const productGroupEl = el(
@@ -314,6 +333,11 @@ export function createRadarControls(overlayHostEl, callbacks) {
       if (e.target instanceof HTMLSelectElement) {
         const val = Number(e.target.value);
         if (Number.isFinite(val)) {
+          if (currentElevationNumber !== val) {
+            const selectedOpt = e.target.selectedOptions?.[0];
+            const label = selectedOpt?.textContent?.trim() || `${val}`;
+            announcer?.announcePolite(`Radar elevation tilt: ${label}`, { key: 'radar:tilt' });
+          }
           callbacks.onElevationChange(val);
         }
       }
@@ -341,7 +365,15 @@ export function createRadarControls(overlayHostEl, callbacks) {
       'data-testid': 'radar-play-btn',
       'aria-pressed': 'false',
       'aria-label': 'Play radar loop',
-      onClick: () => callbacks.onTogglePlay()
+      onClick: () => {
+        if (currentFrameCount > 1) {
+          announcer?.announcePolite(
+            currentIsPlaying ? 'Radar loop paused' : 'Radar loop playing',
+            { key: 'radar:playback', force: true }
+          );
+        }
+        callbacks.onTogglePlay();
+      }
     },
     createUiIcon('play', { size: 14 })
   );
@@ -587,6 +619,7 @@ export function createRadarControls(overlayHostEl, callbacks) {
     }
 
     // Product buttons
+    currentProduct = nextState.product;
     for (let i = 0; i < PRODUCTS.length; i++) {
       const prodId = PRODUCTS[i].id;
       const btn = productButtons[prodId];
@@ -626,9 +659,12 @@ export function createRadarControls(overlayHostEl, callbacks) {
     if (nextState.availableElevations.length > 0 && nextState.elevationNumber !== null) {
       tiltSelect.value = String(nextState.elevationNumber);
     }
+    currentElevationNumber = nextState.elevationNumber;
 
     // Playback
     const count = Math.max(0, nextState.frameCount);
+    currentFrameCount = count;
+    currentIsPlaying = nextState.isPlaying;
     const maxIdx = Math.max(0, count - 1);
     const clampedIdx = count > 0 ? Math.max(0, Math.min(maxIdx, nextState.frameIndex)) : 0;
     frameSlider.min = '0';
