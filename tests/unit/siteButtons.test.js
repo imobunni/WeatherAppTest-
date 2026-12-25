@@ -441,4 +441,170 @@ describe('src/map/siteButtons.js', () => {
     expect(popover.hidden).toBe(true);
     expect(document.activeElement).toBe(allBtn);
   });
+
+  it('keeps option DOM nodes intact and skips scrollIntoView on unchanged update() calls while popover is open', () => {
+    const liveStatuses = new Map([['KIWA', { status: 'active', vcp: 212 }]]);
+    const ctx = setup({ units: 'imperial', liveStatuses });
+
+    const scrollSpy = vi.fn();
+    const originalScrollIntoView = Element.prototype.scrollIntoView;
+    Element.prototype.scrollIntoView = scrollSpy;
+
+    try {
+      const allBtn = /** @type {HTMLButtonElement} */ (
+        ctx.overlayHostEl.querySelector('[data-testid="radar-all-sites-btn"]')
+      );
+      const listbox = /** @type {HTMLElement} */ (
+        ctx.overlayHostEl.querySelector('#radar-site-listbox')
+      );
+
+      allBtn.click();
+      expect(scrollSpy).toHaveBeenCalledTimes(1);
+      scrollSpy.mockClear();
+
+      const initialOptions = Array.from(listbox.querySelectorAll('[role="option"]'));
+      expect(initialOptions.length).toBe(ctx.stations.length);
+      listbox.scrollTop = 240;
+
+      // Identical update (simulating unrelated store updates like radar frame tick)
+      ctx.controller.update({
+        activeSiteId: 'KTLX',
+        location: OKC_LOCATION,
+        nearestStations: [],
+        recentSiteIds: ['KTLX'],
+        autoSync: false,
+        units: 'imperial',
+        liveStatuses
+      });
+
+      const afterOptions = Array.from(listbox.querySelectorAll('[role="option"]'));
+      expect(afterOptions.length).toBe(initialOptions.length);
+      for (let i = 0; i < initialOptions.length; i++) {
+        expect(initialOptions[i].isConnected).toBe(true);
+        expect(afterOptions[i]).toBe(initialOptions[i]);
+      }
+      expect(scrollSpy).not.toHaveBeenCalled();
+      expect(listbox.scrollTop).toBe(240);
+    } finally {
+      Element.prototype.scrollIntoView = originalScrollIntoView;
+    }
+  });
+
+  it('refreshes row text on liveStatuses and units updates without calling scrollIntoView or resetting scrollTop', () => {
+    const liveStatuses = new Map([['KIWA', { status: 'active', vcp: 212 }]]);
+    const ctx = setup({ units: 'imperial', liveStatuses });
+
+    const scrollSpy = vi.fn();
+    const originalScrollIntoView = Element.prototype.scrollIntoView;
+    Element.prototype.scrollIntoView = scrollSpy;
+
+    try {
+      const allBtn = /** @type {HTMLButtonElement} */ (
+        ctx.overlayHostEl.querySelector('[data-testid="radar-all-sites-btn"]')
+      );
+      const listbox = /** @type {HTMLElement} */ (
+        ctx.overlayHostEl.querySelector('#radar-site-listbox')
+      );
+      const filterInput = /** @type {HTMLInputElement} */ (
+        ctx.overlayHostEl.querySelector('[data-testid="radar-site-filter-input"]')
+      );
+
+      allBtn.click();
+      scrollSpy.mockClear();
+      listbox.scrollTop = 180;
+
+      // In-place liveStatuses Map mutation should trigger badge refresh without scrolling
+      liveStatuses.set('KIWA', { status: 'active', vcp: 35 });
+      liveStatuses.set('KAMX', { status: 'maintenance' });
+      ctx.controller.update({
+        activeSiteId: 'KTLX',
+        location: OKC_LOCATION,
+        nearestStations: [],
+        recentSiteIds: ['KTLX'],
+        autoSync: false,
+        units: 'imperial',
+        liveStatuses
+      });
+
+      expect(scrollSpy).not.toHaveBeenCalled();
+      expect(listbox.scrollTop).toBe(180);
+      expect(listbox.querySelector('[data-testid="radar-site-option-KIWA"]')?.textContent).toContain('VCP 35');
+      expect(listbox.querySelector('[data-testid="radar-site-option-KAMX"]')?.textContent).toContain('maintenance');
+
+      // Units switch should refresh distances without scrolling or resetting scrollTop
+      ctx.controller.update({
+        activeSiteId: 'KTLX',
+        location: OKC_LOCATION,
+        nearestStations: [],
+        recentSiteIds: ['KTLX'],
+        autoSync: false,
+        units: 'metric',
+        liveStatuses
+      });
+
+      expect(scrollSpy).not.toHaveBeenCalled();
+      expect(listbox.scrollTop).toBe(180);
+      expect(listbox.querySelector('[data-testid="radar-site-option-KIWA"]')?.textContent).toContain('km');
+
+      // Empty filteredRows during passive update should not throw when restoring scrollTop
+      filterInput.value = 'NO_SUCH_STATION_XYZ';
+      filterInput.dispatchEvent(new Event('input'));
+      expect(listbox.querySelectorAll('[role="option"]').length).toBe(0);
+      scrollSpy.mockClear();
+
+      expect(() => {
+        ctx.controller.update({
+          activeSiteId: 'KTLX',
+          location: OKC_LOCATION,
+          nearestStations: [],
+          recentSiteIds: ['KTLX'],
+          autoSync: false,
+          units: 'imperial',
+          liveStatuses
+        });
+      }).not.toThrow();
+      expect(scrollSpy).not.toHaveBeenCalled();
+      expect(listbox.scrollTop).toBe(0);
+    } finally {
+      Element.prototype.scrollIntoView = originalScrollIntoView;
+    }
+  });
+
+  it('still calls scrollIntoView and updates aria-activedescendant on ArrowDown and ArrowUp', () => {
+    const ctx = setup();
+
+    const scrollSpy = vi.fn();
+    const originalScrollIntoView = Element.prototype.scrollIntoView;
+    Element.prototype.scrollIntoView = scrollSpy;
+
+    try {
+      const allBtn = /** @type {HTMLButtonElement} */ (
+        ctx.overlayHostEl.querySelector('[data-testid="radar-all-sites-btn"]')
+      );
+      const filterInput = /** @type {HTMLInputElement} */ (
+        ctx.overlayHostEl.querySelector('[data-testid="radar-site-filter-input"]')
+      );
+      const listbox = /** @type {HTMLElement} */ (
+        ctx.overlayHostEl.querySelector('#radar-site-listbox')
+      );
+
+      allBtn.click();
+      const options = Array.from(listbox.querySelectorAll('[role="option"]'));
+      expect(options.length).toBeGreaterThan(2);
+      expect(filterInput.getAttribute('aria-activedescendant')).toBe(options[0].id);
+
+      scrollSpy.mockClear();
+
+      filterInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
+      expect(filterInput.getAttribute('aria-activedescendant')).toBe(options[1].id);
+      expect(scrollSpy).toHaveBeenCalledTimes(1);
+      expect(scrollSpy).toHaveBeenCalledWith({ block: 'nearest' });
+
+      filterInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true }));
+      expect(filterInput.getAttribute('aria-activedescendant')).toBe(options[0].id);
+      expect(scrollSpy).toHaveBeenCalledTimes(2);
+    } finally {
+      Element.prototype.scrollIntoView = originalScrollIntoView;
+    }
+  });
 });
