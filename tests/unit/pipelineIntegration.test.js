@@ -475,6 +475,102 @@ describe('src/radar/pipeline.js', () => {
     expect(pipeline.hasVolume('CORRUPT')).toBe(false);
     expect(pipeline.getStats().volumeCount).toBe(1);
   });
+
+  it('rejects oversized bzip2 bomb payloads with RangeError in processScanBytes without poisoning cache', () => {
+    const pipeline = createRadarPipeline();
+    pipeline.processScanBytes({
+      volumeKey: 'VALID',
+      bytes: synth.fullBytes,
+      product: 'REF',
+      size: 32
+    });
+    const statsBefore = pipeline.getStats();
+    expect(statsBefore.cachedDecompressedBytes).toBeGreaterThan(0);
+
+    const rawZeros = Buffer.alloc(32 * 1024 * 1024, 0);
+    const compressed = new Uint8Array(execFileSync('bzip2', ['-c', '-9'], { input: rawZeros }));
+    const archiveBytes = new Uint8Array(24 + 4 + compressed.length);
+    archiveBytes.set(Buffer.from('AR2V0006.001', 'ascii'), 0);
+    archiveBytes.set(Buffer.from('KTLX', 'ascii'), 20);
+    new DataView(archiveBytes.buffer).setInt32(24, -compressed.length, false);
+    archiveBytes.set(compressed, 28);
+
+    expect(() =>
+      pipeline.processScanBytes({
+        volumeKey: 'KTLX20260101_000000_V06',
+        bytes: archiveBytes,
+        product: 'REF'
+      })
+    ).toThrow(RangeError);
+
+    expect(pipeline.hasVolume('KTLX20260101_000000_V06')).toBe(false);
+    expect(pipeline.hasVolume('VALID')).toBe(true);
+    expect(pipeline.getStats().cachedDecompressedBytes).toBe(statsBefore.cachedDecompressedBytes);
+  });
+
+  it('enforces per-volume decompressed cap and evicts oldest volumes when total cache byte budget is exceeded', () => {
+    // Measure single-volume decompressed bytes first
+    const probe = createRadarPipeline();
+    probe.processScanBytes({
+      volumeKey: 'probe',
+      bytes: synth.fullBytes,
+      product: 'REF',
+      size: 32
+    });
+    const singleVolBytes = probe.getStats().cachedDecompressedBytes;
+    expect(singleVolBytes).toBeGreaterThan(0);
+
+    // Reject single volume exceeding maxVolumeBytes
+    const cappedVolumePipeline = createRadarPipeline({
+      maxVolumeBytes: singleVolBytes - 1
+    });
+    expect(() =>
+      cappedVolumePipeline.processScanBytes({
+        volumeKey: 'too-big',
+        bytes: synth.fullBytes,
+        product: 'REF',
+        size: 32
+      })
+    ).toThrow(RangeError);
+    expect(cappedVolumePipeline.hasVolume('too-big')).toBe(false);
+    expect(cappedVolumePipeline.getStats().cachedDecompressedBytes).toBe(0);
+
+    // Cache byte budget allowing at most 2 volumes even though maxVolumes=8
+    const budgetPipeline = createRadarPipeline({
+      maxVolumes: 8,
+      maxCachedDecompressedBytes: singleVolBytes * 2
+    });
+    budgetPipeline.processScanBytes({
+      volumeKey: 'v1',
+      bytes: synth.fullBytes,
+      product: 'REF',
+      size: 32
+    });
+    budgetPipeline.processScanBytes({
+      volumeKey: 'v2',
+      bytes: synth.fullBytes,
+      product: 'REF',
+      size: 32
+    });
+    expect(budgetPipeline.getStats().volumeCount).toBe(2);
+    expect(budgetPipeline.getStats().cachedDecompressedBytes).toBe(singleVolBytes * 2);
+
+    // Adding v3 must evict oldest (v1) to stay within total decompressed byte budget
+    budgetPipeline.processScanBytes({
+      volumeKey: 'v3',
+      bytes: synth.fullBytes,
+      product: 'REF',
+      size: 32
+    });
+    expect(budgetPipeline.hasVolume('v1')).toBe(false);
+    expect(budgetPipeline.hasVolume('v2')).toBe(true);
+    expect(budgetPipeline.hasVolume('v3')).toBe(true);
+    expect(budgetPipeline.getStats().volumeCount).toBe(2);
+    expect(budgetPipeline.getStats().cachedDecompressedBytes).toBe(singleVolBytes * 2);
+
+    budgetPipeline.clearCache();
+    expect(budgetPipeline.getStats().cachedDecompressedBytes).toBe(0);
+  });
 });
 
 describe('src/radar/workerBridge.js', () => {
