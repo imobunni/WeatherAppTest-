@@ -312,6 +312,63 @@ function resolveTimeZoneAbbr(timeZone, refDate = new Date()) {
 }
 
 /**
+ * Resolve the UTC instant corresponding to local wall-clock components in an IANA timezone.
+ * Runs a two-pass offset adjustment so DST spring-forward and fall-back boundaries settle accurately.
+ * @param {number} year
+ * @param {number} month Zero-based month (0-11)
+ * @param {number} day
+ * @param {number} hour24
+ * @param {number} minute
+ * @param {string} timeZone
+ * @returns {Date}
+ */
+function resolveWallClockUtcDate(year, month, day, hour24, minute, timeZone) {
+  const utcGuessMs = Date.UTC(year, month, day, hour24, minute);
+  try {
+    const dtf = new Intl.DateTimeFormat('en-US', {
+      timeZone,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hourCycle: 'h23'
+    });
+
+    /**
+     * @param {number} epochMs
+     * @returns {number}
+     */
+    const getOffsetMs = (epochMs) => {
+      const parts = dtf.formatToParts(new Date(epochMs));
+      let y = 0;
+      let m = 1;
+      let d = 1;
+      let h = 0;
+      let min = 0;
+      let s = 0;
+      for (const p of parts) {
+        if (p.type === 'year') y = Number(p.value);
+        else if (p.type === 'month') m = Number(p.value);
+        else if (p.type === 'day') d = Number(p.value);
+        else if (p.type === 'hour') h = Number(p.value) === 24 ? 0 : Number(p.value);
+        else if (p.type === 'minute') min = Number(p.value);
+        else if (p.type === 'second') s = Number(p.value);
+      }
+      return Date.UTC(y, m - 1, d, h, min, s) - epochMs;
+    };
+
+    const offset1 = getOffsetMs(utcGuessMs);
+    const adjustedMs = utcGuessMs - offset1;
+    const offset2 = getOffsetMs(adjustedMs);
+    return new Date(utcGuessMs - offset2);
+  } catch {
+    return new Date(utcGuessMs);
+  }
+}
+
+/**
  * Format Open-Meteo wall-clock ISO strings ("YYYY-MM-DDTHH:mm") or epoch timestamps
  * without browser-timezone shifts.
  * @param {string | number | Date | null | undefined} isoOrEpoch
@@ -343,7 +400,8 @@ export function formatLocalTime(isoOrEpoch, timeZone, options = {}) {
         timeStr = `${String(hour24).padStart(2, '0')}:${minStr}`;
       }
       if (includeZone && timeZone) {
-        const abbr = resolveTimeZoneAbbr(timeZone, new Date(Date.UTC(year, month, day, hour24, minute)));
+        const refDate = resolveWallClockUtcDate(year, month, day, hour24, minute, timeZone);
+        const abbr = resolveTimeZoneAbbr(timeZone, refDate);
         return abbr ? `${timeStr} ${abbr}` : timeStr;
       }
       return timeStr;
