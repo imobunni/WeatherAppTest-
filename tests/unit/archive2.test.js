@@ -724,5 +724,48 @@ describe('src/radar/archive2.js', () => {
     expect(resInflated.sweep?.radials[0].moments.REF?.gateCount).toBeLessThanOrEqual(5);
     expect(resInflated.sweep?.gateCount).toBeLessThanOrEqual(5);
   });
+
+  it('rejects oversized bzip2 LDM blocks and volumes exceeding per-block or per-volume byte caps', () => {
+    // 32 MiB zero payload compressed to a tiny bzip2 LDM block must fail fast with RangeError
+    const raw32MiB = Buffer.alloc(32 * 1024 * 1024, 0);
+    const compressedBomb = execFileSync('bzip2', ['-c', '-9'], { input: raw32MiB });
+    const bombArchive = buildArchive2File(buildVolumeHeader({ icao: 'KTLX' }), [
+      {
+        payload: new Uint8Array(
+          compressedBomb.buffer,
+          compressedBomb.byteOffset,
+          compressedBomb.byteLength
+        ),
+        isLast: true
+      }
+    ]);
+    expect(() => decodeVolumeSweep(bombArchive, { product: 'REF' })).toThrow(RangeError);
+
+    // Multi-block volume within per-block cap but exceeding cumulative per-volume cap
+    const blockData = new Uint8Array(4096);
+    const b0 = compressBzip2(buildLegacyMessage(5, 215));
+    const b1 = compressBzip2(blockData);
+    const b2 = compressBzip2(blockData);
+    const multiBlockArchive = buildArchive2File(buildVolumeHeader({ icao: 'KTLX' }), [
+      { payload: b0, isLast: false },
+      { payload: b1, isLast: false },
+      { payload: b2, isLast: true }
+    ]);
+    expect(() =>
+      decodeVolumeSweep(multiBlockArchive, {
+        product: 'REF',
+        maxBlockBytes: 8192,
+        maxVolumeBytes: 6000
+      })
+    ).toThrow(RangeError);
+
+    // Same volume succeeds when cumulative cap accommodates all decoded blocks (b1 + b2 + b0 fallback)
+    const ok = decodeVolumeSweep(multiBlockArchive, {
+      product: 'REF',
+      maxBlockBytes: 8192,
+      maxVolumeBytes: 16384
+    });
+    expect(ok.vcp).toBe(215);
+  });
 });
 

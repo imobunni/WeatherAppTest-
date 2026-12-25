@@ -6,6 +6,8 @@ import { decompress } from '../../vendor/bzip2/bzip2.esm.js';
 
 const MS_PER_DAY = 86_400_000;
 const LEGACY_MSG_STRIDE = 2432;
+export const MAX_LDM_BLOCK_DECOMPRESSED_BYTES = 4 * 1024 * 1024;
+export const MAX_VOLUME_DECOMPRESSED_BYTES = 64 * 1024 * 1024;
 
 /** @type {readonly RadarProduct[]} */
 const DISPLAY_PRODUCTS = ['REF', 'VEL', 'RHO', 'ZDR'];
@@ -423,7 +425,9 @@ function sortProducts(products) {
  *   product?: RadarProduct,
  *   targetElevationAngle?: number | null,
  *   elevationNumber?: number | null,
- *   decompressBlock?: (blockBytes: Uint8Array) => Uint8Array
+ *   decompressBlock?: (blockBytes: Uint8Array) => Uint8Array,
+ *   maxBlockBytes?: number,
+ *   maxVolumeBytes?: number
  * }} [options]
  * @returns {DecodeVolumeSweepResult}
  */
@@ -431,7 +435,21 @@ export function decodeVolumeSweep(bytes, options = {}) {
   const product = options.product ?? 'REF';
   const targetElevationAngle = options.targetElevationAngle ?? null;
   const elevationNumber = options.elevationNumber ?? null;
-  const decompressFn = options.decompressBlock ?? ((blockBytes) => decompress(blockBytes, false));
+  const maxBlockBytes =
+    typeof options.maxBlockBytes === 'number' &&
+    Number.isFinite(options.maxBlockBytes) &&
+    options.maxBlockBytes >= 0
+      ? Math.floor(options.maxBlockBytes)
+      : MAX_LDM_BLOCK_DECOMPRESSED_BYTES;
+  const maxVolumeBytes =
+    typeof options.maxVolumeBytes === 'number' &&
+    Number.isFinite(options.maxVolumeBytes) &&
+    options.maxVolumeBytes >= 0
+      ? Math.floor(options.maxVolumeBytes)
+      : MAX_VOLUME_DECOMPRESSED_BYTES;
+  const decompressFn =
+    options.decompressBlock ??
+    ((blockBytes) => decompress(blockBytes, false, { maxOutputBytes: maxBlockBytes }));
 
   const header = parseArchive2Header(bytes);
   const indexed = indexLdmBlocks(bytes);
@@ -440,21 +458,41 @@ export function decodeVolumeSweep(bytes, options = {}) {
   const volMeta = { vcp: 0, siteLat: null, siteLon: null };
   /** @type {DecodedRadial[]} */
   const allRadials = [];
+  let totalDecompressedBytes = 0;
+
+  /**
+   * @param {LdmBlockIndexEntry} block
+   * @returns {Uint8Array}
+   */
+  const decodeBlock = (block) => {
+    const payload = bytes.subarray(block.offset, block.offset + block.compressedLength);
+    const dec = block.isBzip2 ? decompressFn(payload) : payload;
+    if (dec.byteLength > maxBlockBytes) {
+      throw new RangeError(
+        `Archive II LDM block ${block.index} decompressed size (${dec.byteLength} bytes) exceeds maximum (${maxBlockBytes} bytes)`
+      );
+    }
+    totalDecompressedBytes += dec.byteLength;
+    if (totalDecompressedBytes > maxVolumeBytes) {
+      throw new RangeError(
+        `Archive II volume decompressed size (${totalDecompressedBytes} bytes) exceeds maximum (${maxVolumeBytes} bytes)`
+      );
+    }
+    return dec;
+  };
 
   for (const block of indexed.blocks) {
     // Block 0 is legacy metadata (Msg 2/3/5/15/18/32); skip unless it is the only block present
     if (block.index === 0 && indexed.blocks.length > 1) {
       continue;
     }
-    const payload = bytes.subarray(block.offset, block.offset + block.compressedLength);
-    const dec = block.isBzip2 ? decompressFn(payload) : payload;
+    const dec = decodeBlock(block);
     parseDecompressedBlock(dec, allRadials, volMeta);
   }
 
   if (volMeta.vcp === 0 && indexed.blocks.length > 1 && indexed.blocks[0].index === 0) {
     const b0 = indexed.blocks[0];
-    const payload0 = bytes.subarray(b0.offset, b0.offset + b0.compressedLength);
-    const dec0 = b0.isBzip2 ? decompressFn(payload0) : payload0;
+    const dec0 = decodeBlock(b0);
     parseDecompressedBlock(dec0, allRadials, volMeta);
   }
 

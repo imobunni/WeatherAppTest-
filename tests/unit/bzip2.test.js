@@ -114,4 +114,30 @@ describe('vendor/bzip2/bzip2.esm.js', () => {
     corrupted[corrupted.length - 5] ^= 0x01;
     expect(() => decompress(corrupted)).toThrow();
   });
+
+  it('enforces maxOutputBytes cap on highly compressed streams and exact boundaries', () => {
+    const raw32MiB = Buffer.alloc(32 * 1024 * 1024, 0);
+    const bomb = compressWithCli(raw32MiB);
+
+    // Default 16 MiB cap rejects 32 MiB zero bomb with RangeError
+    expect(() => decompress(bomb)).toThrow(RangeError);
+    // Explicit smaller cap also rejects with RangeError
+    expect(() => decompress(bomb, false, { maxOutputBytes: 64 * 1024 })).toThrow(RangeError);
+    expect(() => decompress(bomb, { maxOutputBytes: 64 * 1024 })).toThrow(RangeError);
+
+    // Exact boundary: output length === maxOutputBytes succeeds, maxOutputBytes - 1 throws RangeError
+    const payload = new Uint8Array(2048).fill(0x5a);
+    const compressed = compressWithPython(payload);
+    expect(decompress(compressed, false, { maxOutputBytes: 2048 })).toEqual(payload);
+    expect(() => decompress(compressed, false, { maxOutputBytes: 2047 })).toThrow(RangeError);
+
+    // Zero limit allows empty stream and rejects non-empty stream
+    const emptyCompressed = compressWithPython(new Uint8Array(0));
+    expect(decompress(emptyCompressed, false, { maxOutputBytes: 0 })).toEqual(new Uint8Array(0));
+    expect(() => decompress(compressed, false, { maxOutputBytes: 0 })).toThrow(RangeError);
+
+    // Invalid maxOutputBytes rejected with RangeError
+    expect(() => decompress(emptyCompressed, false, { maxOutputBytes: -1 })).toThrow(RangeError);
+    expect(() => decompress(emptyCompressed, false, { maxOutputBytes: Number.NaN })).toThrow(RangeError);
+  });
 });

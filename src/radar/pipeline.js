@@ -12,13 +12,18 @@
  */
 
 import { decompress } from '../../vendor/bzip2/bzip2.esm.js';
-import { decodeVolumeSweep } from './archive2.js';
+import {
+  decodeVolumeSweep,
+  MAX_LDM_BLOCK_DECOMPRESSED_BYTES,
+  MAX_VOLUME_DECOMPRESSED_BYTES
+} from './archive2.js';
 import { rasterizeSweep } from './rasterizer.js';
 
 const DEFAULT_MAX_VOLUMES = 8;
 const DEFAULT_MAX_SWEEPS = 24;
 const DEFAULT_RASTER_SIZE = 1024;
 const SPLIT_CUT_ANGLE_TOLERANCE_DEG = 0.151;
+export const DEFAULT_MAX_CACHED_DECOMPRESSED_BYTES = 96 * 1024 * 1024;
 
 /**
  * @typedef {Object} ProcessScanParams
@@ -52,17 +57,22 @@ const SPLIT_CUT_ANGLE_TOLERANCE_DEG = 0.151;
  * @property {number} [maxVolumes]
  * @property {number} [maxSweeps]
  * @property {(blockBytes: Uint8Array) => Uint8Array} [decompressBlock]
+ * @property {number} [maxBlockBytes]
+ * @property {number} [maxVolumeBytes]
+ * @property {number} [maxCachedDecompressedBytes]
  *
  * @typedef {Object} PipelineStats
  * @property {number} volumeCount
  * @property {number} sweepCount
  * @property {number} volumeHits
  * @property {number} sweepHits
+ * @property {number} cachedDecompressedBytes
  *
  * @typedef {Object} VolumeCacheEntry
  * @property {string} volumeKey
  * @property {Uint8Array} bytes
  * @property {Map<string, Uint8Array>} decompressedBlocks
+ * @property {number} decompressedBytes
  *
  * @typedef {Object} RadarPipeline
  * @property {(params: ProcessScanParams) => ProcessScanResult} processScanBytes
@@ -149,9 +159,28 @@ export function createRadarPipeline(options = {}) {
     typeof options.maxSweeps === 'number' && options.maxSweeps >= 1
       ? Math.floor(options.maxSweeps)
       : DEFAULT_MAX_SWEEPS;
+  const maxBlockBytes =
+    typeof options.maxBlockBytes === 'number' &&
+    Number.isFinite(options.maxBlockBytes) &&
+    options.maxBlockBytes >= 0
+      ? Math.floor(options.maxBlockBytes)
+      : MAX_LDM_BLOCK_DECOMPRESSED_BYTES;
+  const maxVolumeBytes =
+    typeof options.maxVolumeBytes === 'number' &&
+    Number.isFinite(options.maxVolumeBytes) &&
+    options.maxVolumeBytes >= 0
+      ? Math.floor(options.maxVolumeBytes)
+      : MAX_VOLUME_DECOMPRESSED_BYTES;
+  const maxCachedDecompressedBytes =
+    typeof options.maxCachedDecompressedBytes === 'number' &&
+    Number.isFinite(options.maxCachedDecompressedBytes) &&
+    options.maxCachedDecompressedBytes >= 0
+      ? Math.floor(options.maxCachedDecompressedBytes)
+      : DEFAULT_MAX_CACHED_DECOMPRESSED_BYTES;
   const decompressFn =
     options.decompressBlock ??
-    ((/** @type {Uint8Array} */ blockBytes) => decompress(blockBytes, false));
+    ((/** @type {Uint8Array} */ blockBytes) =>
+      decompress(blockBytes, false, { maxOutputBytes: maxBlockBytes }));
 
   /** @type {Map<string, VolumeCacheEntry>} */
   const volumeCache = new Map();
@@ -160,6 +189,25 @@ export function createRadarPipeline(options = {}) {
 
   let volumeHits = 0;
   let sweepHits = 0;
+  let totalCachedDecompressedBytes = 0;
+
+  function evictVolumeCache() {
+    while (
+      volumeCache.size > maxVolumes ||
+      totalCachedDecompressedBytes > maxCachedDecompressedBytes
+    ) {
+      const oldestKey = volumeCache.keys().next().value;
+      if (oldestKey === undefined) break;
+      const oldestEntry = volumeCache.get(oldestKey);
+      volumeCache.delete(oldestKey);
+      if (oldestEntry) {
+        totalCachedDecompressedBytes = Math.max(
+          0,
+          totalCachedDecompressedBytes - oldestEntry.decompressedBytes
+        );
+      }
+    }
+  }
 
   /**
    * Remove all cached sweeps belonging to a specific volumeKey (e.g. after continuation append).
@@ -210,7 +258,8 @@ export function createRadarPipeline(options = {}) {
     const volEntry = existingEntry ?? {
       volumeKey,
       bytes: params.bytes,
-      decompressedBlocks: new Map()
+      decompressedBlocks: new Map(),
+      decompressedBytes: 0
     };
     const isContinuationAppend =
       existingEntry !== undefined && params.bytes.byteLength > existingEntry.bytes.byteLength;
@@ -238,7 +287,8 @@ export function createRadarPipeline(options = {}) {
       sweepHits += 1;
       if (isNewVolume) {
         volumeCache.set(volumeKey, volEntry);
-        evictOldest(volumeCache, maxVolumes);
+        totalCachedDecompressedBytes += volEntry.decompressedBytes;
+        evictVolumeCache();
       } else {
         touchMap(volumeCache, volumeKey, volEntry);
       }
@@ -250,6 +300,9 @@ export function createRadarPipeline(options = {}) {
     }
 
     const activeEntry = volEntry;
+    /** @type {Map<string, Uint8Array>} */
+    const pendingBlocks = new Map();
+    let pendingBytes = 0;
     /**
      * Per-volume memoized BZh9 block decompressor so product/tilt switches and
      * continuation appends never re-decompress previously decoded blocks.
@@ -259,12 +312,25 @@ export function createRadarPipeline(options = {}) {
     const cachedDecompressBlock = (blockBytes) => {
       const relOffset = blockBytes.byteOffset - activeBytes.byteOffset;
       const blockCacheKey = `${relOffset}:${blockBytes.byteLength}`;
-      const existing = activeEntry.decompressedBlocks.get(blockCacheKey);
+      const existing =
+        activeEntry.decompressedBlocks.get(blockCacheKey) ?? pendingBlocks.get(blockCacheKey);
       if (existing) {
         return existing;
       }
       const decompressed = decompressFn(blockBytes);
-      activeEntry.decompressedBlocks.set(blockCacheKey, decompressed);
+      if (decompressed.byteLength > maxBlockBytes) {
+        throw new RangeError(
+          `Archive II LDM block decompressed size (${decompressed.byteLength} bytes) exceeds maximum (${maxBlockBytes} bytes)`
+        );
+      }
+      const nextVolumeBytes = activeEntry.decompressedBytes + pendingBytes + decompressed.byteLength;
+      if (nextVolumeBytes > maxVolumeBytes) {
+        throw new RangeError(
+          `Archive II volume decompressed size (${nextVolumeBytes} bytes) exceeds maximum (${maxVolumeBytes} bytes)`
+        );
+      }
+      pendingBlocks.set(blockCacheKey, decompressed);
+      pendingBytes += decompressed.byteLength;
       return decompressed;
     };
 
@@ -272,7 +338,9 @@ export function createRadarPipeline(options = {}) {
       product,
       targetElevationAngle,
       elevationNumber,
-      decompressBlock: cachedDecompressBlock
+      decompressBlock: cachedDecompressBlock,
+      maxBlockBytes,
+      maxVolumeBytes
     });
 
     // Fallback if a product-incompatible elevationNumber (e.g. REF-only tilt + VEL product)
@@ -287,7 +355,9 @@ export function createRadarPipeline(options = {}) {
         product,
         targetElevationAngle,
         elevationNumber: null,
-        decompressBlock: cachedDecompressBlock
+        decompressBlock: cachedDecompressBlock,
+        maxBlockBytes,
+        maxVolumeBytes
       });
       if (
         decoded.sweep === null &&
@@ -298,7 +368,9 @@ export function createRadarPipeline(options = {}) {
           product,
           targetElevationAngle: null,
           elevationNumber: null,
-          decompressBlock: cachedDecompressBlock
+          decompressBlock: cachedDecompressBlock,
+          maxBlockBytes,
+          maxVolumeBytes
         });
       }
     }
@@ -367,15 +439,23 @@ export function createRadarPipeline(options = {}) {
       cacheHit: false
     };
 
+    for (const [blockKey, blockData] of pendingBlocks) {
+      volEntry.decompressedBlocks.set(blockKey, blockData);
+    }
+    volEntry.decompressedBytes += pendingBytes;
+
     if (isNewVolume) {
       volumeCache.set(volumeKey, volEntry);
-      evictOldest(volumeCache, maxVolumes);
+      totalCachedDecompressedBytes += volEntry.decompressedBytes;
+      evictVolumeCache();
     } else {
+      totalCachedDecompressedBytes += pendingBytes;
       if (isContinuationAppend) {
         volEntry.bytes = activeBytes;
         invalidateVolumeSweeps(volumeKey);
       }
       touchMap(volumeCache, volumeKey, volEntry);
+      evictVolumeCache();
     }
 
     sweepCache.set(sweepKey, result);
@@ -395,6 +475,7 @@ export function createRadarPipeline(options = {}) {
   function clearCache() {
     volumeCache.clear();
     sweepCache.clear();
+    totalCachedDecompressedBytes = 0;
   }
 
   /**
@@ -405,7 +486,8 @@ export function createRadarPipeline(options = {}) {
       volumeCount: volumeCache.size,
       sweepCount: sweepCache.size,
       volumeHits,
-      sweepHits
+      sweepHits,
+      cachedDecompressedBytes: totalCachedDecompressedBytes
     };
   }
 

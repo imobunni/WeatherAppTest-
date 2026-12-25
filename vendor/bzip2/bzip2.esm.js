@@ -524,26 +524,73 @@ var coerceInputStream = function(input) {
   return inputStream;
 };
 
-var coerceOutputStream = function(output) {
+var DEFAULT_MAX_OUTPUT_BYTES = 16 * 1024 * 1024;
+
+var resolveMaxOutputBytes = function(maxOutputBytes) {
+  if (maxOutputBytes === undefined) {
+    return DEFAULT_MAX_OUTPUT_BYTES;
+  }
+  if (typeof maxOutputBytes !== 'number' || !Number.isFinite(maxOutputBytes) || maxOutputBytes < 0) {
+    throw new RangeError('maxOutputBytes must be a non-negative finite number');
+  }
+  return Math.floor(maxOutputBytes);
+};
+
+var extractMaxOutputBytes = function(options) {
+  if (options === undefined) {
+    return undefined;
+  }
+  if (typeof options === 'number') {
+    return options;
+  }
+  if (options && typeof options === 'object') {
+    return options.maxOutputBytes;
+  }
+  return undefined;
+};
+
+var coerceOutputStream = function(output, maxOutputBytes) {
   var outputStream = new Stream();
   var resizeOk = true;
+  var hasExplicitLimit = maxOutputBytes !== undefined;
+  var maxBytes = resolveMaxOutputBytes(maxOutputBytes);
   if (output) {
     if (typeof output === 'number') {
+      if (hasExplicitLimit && output > maxBytes) {
+        throw new RangeError(
+          'bzip2 output size (' + output + ' bytes) exceeds maximum allowed size (' + maxBytes + ' bytes)'
+        );
+      }
       outputStream.buffer = new Uint8Array(output);
       resizeOk = false;
+      if (!hasExplicitLimit) {
+        maxBytes = Infinity;
+      }
     } else if ('writeByte' in output) {
       return output;
     } else {
       outputStream.buffer = output;
       resizeOk = false;
+      if (!hasExplicitLimit) {
+        maxBytes = Infinity;
+      }
     }
   } else {
-    outputStream.buffer = new Uint8Array(16384);
+    outputStream.buffer = new Uint8Array(Math.min(16384, maxBytes));
   }
   outputStream.pos = 0;
   outputStream.writeByte = function(_byte) {
+    if (this.pos >= maxBytes) {
+      throw new RangeError(
+        'bzip2 decompressed output exceeds maximum allowed size (' + maxBytes + ' bytes)'
+      );
+    }
     if (resizeOk && this.pos >= this.buffer.length) {
-      var newBuffer = new Uint8Array(this.buffer.length * 2);
+      var nextLength = this.buffer.length === 0 ? 1 : this.buffer.length * 2;
+      if (nextLength > maxBytes) {
+        nextLength = maxBytes;
+      }
+      var newBuffer = new Uint8Array(nextLength);
       newBuffer.set(this.buffer);
       this.buffer = newBuffer;
     }
@@ -565,10 +612,11 @@ var coerceOutputStream = function(output) {
 
 /* Static helper functions */
 Bunzip.Err = Err;
+Bunzip.DEFAULT_MAX_OUTPUT_BYTES = DEFAULT_MAX_OUTPUT_BYTES;
 
-Bunzip.decode = function(input, output, multistream) {
+Bunzip.decode = function(input, output, multistream, options) {
   var inputStream = coerceInputStream(input);
-  var outputStream = coerceOutputStream(output);
+  var outputStream = coerceOutputStream(output, extractMaxOutputBytes(options));
 
   var bz = new Bunzip(inputStream, outputStream);
   while (true) {
@@ -594,9 +642,9 @@ Bunzip.decode = function(input, output, multistream) {
     return outputStream.getBuffer();
 };
 
-Bunzip.decodeBlock = function(input, pos, output) {
+Bunzip.decodeBlock = function(input, pos, output, options) {
   var inputStream = coerceInputStream(input);
-  var outputStream = coerceOutputStream(output);
+  var outputStream = coerceOutputStream(output, extractMaxOutputBytes(options));
   var bz = new Bunzip(inputStream, outputStream);
   bz.reader.seek(pos);
   var moreBlocks = bz._get_next_block();
@@ -656,15 +704,23 @@ Bunzip.license = 'MIT';
 /**
  * Decompress a bzip2-compressed Uint8Array into a Uint8Array.
  * @param {Uint8Array} input
- * @param {boolean} [multistream=false]
+ * @param {boolean | { maxOutputBytes?: number }} [multistream=false]
+ * @param {{ maxOutputBytes?: number }} [options]
  * @returns {Uint8Array}
  */
-export function decompress(input, multistream = false) {
+export function decompress(input, multistream = false, options) {
   if (!(input instanceof Uint8Array)) {
     throw new TypeError('Expected Uint8Array input');
   }
-  return Bunzip.decode(input, undefined, multistream);
+  var isMultistream = false;
+  var decodeOptions = options;
+  if (typeof multistream === 'object' && multistream !== null) {
+    decodeOptions = multistream;
+  } else {
+    isMultistream = Boolean(multistream);
+  }
+  return Bunzip.decode(input, undefined, isMultistream, decodeOptions);
 }
 
-export { Bunzip };
+export { Bunzip, DEFAULT_MAX_OUTPUT_BYTES };
 export default decompress;
