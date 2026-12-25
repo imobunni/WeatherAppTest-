@@ -441,4 +441,129 @@ describe('src/map/siteButtons.js', () => {
     expect(popover.hidden).toBe(true);
     expect(document.activeElement).toBe(allBtn);
   });
+
+  it('skips redundant sorts, marker writes, and popover rebuilds on unchanged updates', () => {
+    const ctx = setup({ zoom: 7 });
+    const allBtn = /** @type {HTMLButtonElement} */ (
+      ctx.overlayHostEl.querySelector('[data-testid="radar-all-sites-btn"]')
+    );
+    allBtn.click();
+
+    const initialOption = ctx.overlayHostEl.querySelector('[data-testid="radar-site-option-KTLX"]');
+    const markers = Array.from(ctx.activeMarkers);
+    expect(markers).toHaveLength(ctx.stations.length);
+
+    // Clear initial call counts
+    for (const m of markers) {
+      m.setZIndexOffset.mockClear();
+    }
+    const sortSpy = vi.spyOn(Array.prototype, 'sort');
+    const attrSpies = markers.map((m) => vi.spyOn(m._icon.html, 'setAttribute'));
+
+    const sameParams = {
+      activeSiteId: 'KTLX',
+      location: OKC_LOCATION,
+      nearestStations: [],
+      recentSiteIds: ['KTLX'],
+      autoSync: false,
+      units: /** @type {const} */ ('imperial')
+    };
+
+    for (let i = 0; i < 5; i++) {
+      ctx.controller.update(sameParams);
+    }
+
+    expect(sortSpy).not.toHaveBeenCalled();
+    for (const m of markers) {
+      expect(m.setZIndexOffset).not.toHaveBeenCalled();
+    }
+    for (const spy of attrSpies) {
+      expect(spy).not.toHaveBeenCalled();
+    }
+    // Popover option DOM node identity is preserved when open and inputs are unchanged
+    expect(ctx.overlayHostEl.querySelector('[data-testid="radar-site-option-KTLX"]')).toBe(
+      initialOption
+    );
+
+    // Switching only activeSiteId at zoom >= 6 updates only the previous (KTLX) and next (KVNX) markers
+    ctx.controller.update({ ...sameParams, activeSiteId: 'KVNX' });
+    expect(sortSpy).not.toHaveBeenCalled();
+
+    const zIndexUpdated = markers.filter((m) => m.setZIndexOffset.mock.calls.length > 0);
+    expect(zIndexUpdated).toHaveLength(2);
+    const updatedIcaos = new Set(zIndexUpdated.map((m) => m._icon.html.getAttribute('data-icao')));
+    expect(updatedIcaos).toEqual(new Set(['KTLX', 'KVNX']));
+    expect(
+      ctx.markerHostEl.querySelector('[data-testid="radar-site-marker-KTLX"]')?.getAttribute('aria-pressed')
+    ).toBe('false');
+    expect(
+      ctx.markerHostEl.querySelector('[data-testid="radar-site-marker-KVNX"]')?.getAttribute('aria-pressed')
+    ).toBe('true');
+
+    // Changing units updates marker distance labels and rebuilds popover rows
+    ctx.controller.update({ ...sameParams, activeSiteId: 'KVNX', units: 'metric' });
+    expect(
+      ctx.markerHostEl.querySelector('[data-testid="radar-site-marker-KVNX"]')?.getAttribute('aria-label')
+    ).toContain('km');
+    expect(ctx.overlayHostEl.querySelector('[data-testid="radar-site-option-KTLX"]')).not.toBe(
+      initialOption
+    );
+
+    // Changing location re-sorts stations and updates marker distances
+    ctx.controller.update({
+      ...sameParams,
+      activeSiteId: 'KVNX',
+      units: 'metric',
+      location: { name: 'Miami', lat: 25.7617, lon: -80.1918 }
+    });
+    expect(sortSpy).toHaveBeenCalledTimes(1);
+    expect(
+      ctx.overlayHostEl.querySelector('[data-testid="radar-nearest-site-btn"]')?.textContent
+    ).toContain('KAMX');
+
+    sortSpy.mockRestore();
+    for (const spy of attrSpies) {
+      spy.mockRestore();
+    }
+  });
+
+  it('recomputes markers on zoomend, showAllMarkers, and low-zoom recentSiteIds changes', () => {
+    const ctx = setup({ zoom: 4, activeSiteId: 'KTLX', recentSiteIds: ['KTLX'] });
+    const countBefore = ctx.markerHostEl.querySelectorAll('button[data-testid^="radar-site-marker-"]').length;
+    expect(countBefore).toBeLessThan(ctx.stations.length);
+
+    // Adding a clustered East Coast station to recentSiteIds at zoom < 6 forces it visible
+    ctx.controller.update({
+      activeSiteId: 'KTLX',
+      location: OKC_LOCATION,
+      nearestStations: [],
+      recentSiteIds: ['KTLX', 'KDOX', 'KLWX'],
+      autoSync: false,
+      units: 'imperial'
+    });
+    expect(ctx.markerHostEl.querySelector('[data-testid="radar-site-marker-KDOX"]')).not.toBeNull();
+    expect(ctx.markerHostEl.querySelector('[data-testid="radar-site-marker-KLWX"]')).not.toBeNull();
+
+    // Toggling showAllMarkers renders all stations
+    const showAllCb = /** @type {HTMLInputElement} */ (
+      ctx.overlayHostEl.querySelector('[data-testid="radar-show-all-markers-checkbox"]')
+    );
+    showAllCb.checked = true;
+    showAllCb.dispatchEvent(new Event('change'));
+    expect(ctx.markerHostEl.querySelectorAll('button[data-testid^="radar-site-marker-"]').length).toBe(
+      ctx.stations.length
+    );
+
+    // Unchecking restores decluttering, then zoomend to zoom >= 6 restores all stations
+    showAllCb.checked = false;
+    showAllCb.dispatchEvent(new Event('change'));
+    expect(ctx.markerHostEl.querySelectorAll('button[data-testid^="radar-site-marker-"]').length).toBeLessThan(
+      ctx.stations.length
+    );
+
+    ctx.map.setZoom(7);
+    expect(ctx.markerHostEl.querySelectorAll('button[data-testid^="radar-site-marker-"]').length).toBe(
+      ctx.stations.length
+    );
+  });
 });

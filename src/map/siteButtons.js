@@ -158,12 +158,35 @@ export function createSiteButtonsController(opts) {
   let lastParams = null;
   /** @type {Array<{ station: NexradStation, distanceKm: number }>} */
   let sortedStations = [];
+  /** @type {string | null} */
+  let lastSortKey = null;
+  let sortedStationsVersion = 0;
   /** @type {Array<{ station: NexradStation, distanceKm: number }>} */
   let filteredRows = [];
   /** @type {string[]} */
   let currentQuickIds = [];
-  /** @type {Map<string, { marker: L.Marker, button: HTMLButtonElement }>} */
+  /**
+   * @type {Map<string, {
+   *   marker: L.Marker,
+   *   button: HTMLButtonElement,
+   *   isActive: boolean,
+   *   ariaLabel: string,
+   *   titleText: string
+   * }>}
+   */
   const markerEntries = new Map();
+  /** @type {number | null} */
+  let lastMarkerZoom = null;
+  /** @type {boolean | null} */
+  let lastMarkerShowAll = null;
+  let lastMarkerAllVisibleMode = false;
+  let lastMarkerSortVersion = -1;
+  /** @type {UnitSystem | null} */
+  let lastMarkerUnits = null;
+  let lastMarkerActiveSiteId = '';
+  let lastMarkerRecentKey = '';
+  /** @type {string | null} */
+  let lastPopoverKey = null;
 
   // --- Root overlay host DOM (strictly createElement/textContent, zero innerHTML) ---
   const rootEl = document.createElement('div');
@@ -292,23 +315,34 @@ export function createSiteButtonsController(opts) {
 
   /**
    * Compute distance-sorted stations list for the current location.
+   * Memoized by location coordinates and valid nearestStations entries.
    * @param {SiteButtonsUpdateParams} params
    * @returns {Array<{ station: NexradStation, distanceKm: number }>}
    */
   function computeSortedStations(params) {
+    const lat = params.location?.lat ?? 35.4676;
+    const lon = params.location?.lon ?? -97.5164;
+
     /** @type {Map<string, number>} */
     const providedDist = new Map();
-    if (Array.isArray(params.nearestStations)) {
+    let nearestKey = '';
+    if (Array.isArray(params.nearestStations) && params.nearestStations.length > 0) {
+      /** @type {string[]} */
+      const parts = [];
       for (let i = 0; i < params.nearestStations.length; i++) {
         const entry = params.nearestStations[i];
         if (entry?.station?.id && Number.isFinite(entry.distanceKm)) {
           providedDist.set(entry.station.id, entry.distanceKm);
+          parts.push(`${entry.station.id}:${entry.distanceKm}`);
         }
       }
+      nearestKey = parts.join(',');
     }
 
-    const lat = params.location?.lat ?? 35.4676;
-    const lon = params.location?.lon ?? -97.5164;
+    const sortKey = `${lat},${lon}|${nearestKey}`;
+    if (sortKey === lastSortKey) {
+      return sortedStations;
+    }
 
     /** @type {Array<{ station: NexradStation, distanceKm: number }>} */
     const rows = [];
@@ -320,6 +354,8 @@ export function createSiteButtonsController(opts) {
       rows.push({ station: s, distanceKm });
     }
     rows.sort((a, b) => a.distanceKm - b.distanceKm || a.station.id.localeCompare(b.station.id));
+    lastSortKey = sortKey;
+    sortedStationsVersion += 1;
     return rows;
   }
 
@@ -419,6 +455,21 @@ export function createSiteButtonsController(opts) {
   }
 
   /**
+   * Synchronize a marker's active visual/ARIA state and z-index only when changed.
+   * @param {{ marker: L.Marker, button: HTMLButtonElement, isActive: boolean, ariaLabel: string, titleText: string }} entry
+   * @param {boolean} isActive
+   */
+  function syncMarkerActiveState(entry, isActive) {
+    if (entry.isActive === isActive) return;
+    entry.isActive = isActive;
+    entry.button.classList.toggle('is-active', isActive);
+    entry.button.setAttribute('aria-pressed', isActive ? 'true' : 'false');
+    if (typeof entry.marker.setZIndexOffset === 'function') {
+      entry.marker.setZIndexOffset(isActive ? 1000 : 0);
+    }
+  }
+
+  /**
    * Update on-map ICAO <button> markers with zoom-based screen-pixel decluttering.
    * @param {SiteButtonsUpdateParams} params
    */
@@ -427,6 +478,56 @@ export function createSiteButtonsController(opts) {
 
     const units = params.units ?? 'imperial';
     const activeSiteId = params.activeSiteId;
+    const zoom = typeof map.getZoom === 'function' ? map.getZoom() : 7;
+    const allVisibleMode = showAllMarkers || zoom >= 6;
+    const recentKey =
+      !allVisibleMode && Array.isArray(params.recentSiteIds)
+        ? params.recentSiteIds.join(',')
+        : '';
+
+    // Fast path: nothing relevant to marker visibility or attributes changed
+    if (
+      lastMarkerSortVersion === sortedStationsVersion &&
+      lastMarkerUnits === units &&
+      lastMarkerActiveSiteId === activeSiteId
+    ) {
+      if (allVisibleMode && lastMarkerAllVisibleMode) {
+        lastMarkerZoom = zoom;
+        lastMarkerShowAll = showAllMarkers;
+        return;
+      }
+      if (
+        !allVisibleMode &&
+        lastMarkerZoom === zoom &&
+        lastMarkerShowAll === showAllMarkers &&
+        lastMarkerRecentKey === recentKey
+      ) {
+        return;
+      }
+    }
+
+    // Fast path: at zoom >= 6 or showAllMarkers, all stations are already mounted;
+    // when only activeSiteId changes, update just the previous and next active markers.
+    if (
+      allVisibleMode &&
+      lastMarkerAllVisibleMode &&
+      lastMarkerSortVersion === sortedStationsVersion &&
+      lastMarkerUnits === units &&
+      lastMarkerActiveSiteId !== activeSiteId
+    ) {
+      const prevEntry = lastMarkerActiveSiteId ? markerEntries.get(lastMarkerActiveSiteId) : null;
+      if (prevEntry) {
+        syncMarkerActiveState(prevEntry, false);
+      }
+      const nextEntry = activeSiteId ? markerEntries.get(activeSiteId) : null;
+      if (nextEntry) {
+        syncMarkerActiveState(nextEntry, true);
+      }
+      lastMarkerZoom = zoom;
+      lastMarkerShowAll = showAllMarkers;
+      lastMarkerActiveSiteId = activeSiteId;
+      return;
+    }
 
     /** @type {Set<string>} */
     const alwaysVisibleIds = new Set();
@@ -446,11 +547,10 @@ export function createSiteButtonsController(opts) {
       }
     }
 
-    const zoom = typeof map.getZoom === 'function' ? map.getZoom() : 7;
     /** @type {Array<{ station: NexradStation, distanceKm: number }>} */
     let visibleRows;
 
-    if (showAllMarkers || zoom >= 6) {
+    if (allVisibleMode) {
       visibleRows = sortedStations;
     } else {
       const minPx = zoom <= 4 ? 54 : 40;
@@ -515,12 +615,14 @@ export function createSiteButtonsController(opts) {
 
       const existing = markerEntries.get(station.id);
       if (existing) {
-        existing.button.classList.toggle('is-active', isActive);
-        existing.button.setAttribute('aria-pressed', isActive ? 'true' : 'false');
-        existing.button.setAttribute('aria-label', ariaLabel);
-        existing.button.setAttribute('title', titleText);
-        if (typeof existing.marker.setZIndexOffset === 'function') {
-          existing.marker.setZIndexOffset(isActive ? 1000 : 0);
+        syncMarkerActiveState(existing, isActive);
+        if (existing.ariaLabel !== ariaLabel) {
+          existing.ariaLabel = ariaLabel;
+          existing.button.setAttribute('aria-label', ariaLabel);
+        }
+        if (existing.titleText !== titleText) {
+          existing.titleText = titleText;
+          existing.button.setAttribute('title', titleText);
         }
         continue;
       }
@@ -563,8 +665,22 @@ export function createSiteButtonsController(opts) {
         })
         .addTo(map);
 
-      markerEntries.set(station.id, { marker, button: btn });
+      markerEntries.set(station.id, {
+        marker,
+        button: btn,
+        isActive,
+        ariaLabel,
+        titleText
+      });
     }
+
+    lastMarkerZoom = zoom;
+    lastMarkerShowAll = showAllMarkers;
+    lastMarkerAllVisibleMode = allVisibleMode;
+    lastMarkerSortVersion = sortedStationsVersion;
+    lastMarkerUnits = units;
+    lastMarkerActiveSiteId = activeSiteId;
+    lastMarkerRecentKey = recentKey;
   }
 
   /**
@@ -591,13 +707,36 @@ export function createSiteButtonsController(opts) {
   }
 
   /**
-   * Render filtered station rows inside the All-Sites popover listbox.
+   * Build a stable signature for live station status badges rendered in the popover.
+   * @param {Map<string, LiveStationStatus> | undefined} liveStatuses
+   * @returns {string}
    */
-  function renderPopoverList() {
+  function buildLiveStatusesSignature(liveStatuses) {
+    if (!liveStatuses || liveStatuses.size === 0) return '';
+    let sig = '';
+    for (const [id, info] of liveStatuses.entries()) {
+      if (info && (info.vcp != null || info.status)) {
+        sig += `${id}:${info.vcp ?? ''}:${info.status ?? ''};`;
+      }
+    }
+    return sig;
+  }
+
+  /**
+   * Render filtered station rows inside the All-Sites popover listbox.
+   * @param {boolean} [force]
+   */
+  function renderPopoverList(force = false) {
     const q = filterQuery.trim().toLowerCase();
     const units = lastParams?.units ?? 'imperial';
     const activeSiteId = lastParams?.activeSiteId ?? '';
     const liveStatuses = lastParams?.liveStatuses;
+
+    const nextPopoverKey = `${sortedStationsVersion}\0${q}\0${units}\0${activeSiteId}\0${buildLiveStatusesSignature(liveStatuses)}`;
+    if (!force && nextPopoverKey === lastPopoverKey) {
+      return;
+    }
+    lastPopoverKey = nextPopoverKey;
 
     filteredRows = sortedStations.filter(({ station }) => {
       if (!q) return true;
@@ -686,11 +825,12 @@ export function createSiteButtonsController(opts) {
       filterQuery = '';
       filterInput.value = '';
       highlightedIndex = 0;
-      renderPopoverList();
+      renderPopoverList(true);
       filterInput.focus();
     } else {
       filterQuery = '';
       filterInput.value = '';
+      lastPopoverKey = null;
       filterInput.removeAttribute('aria-activedescendant');
       if (cfg.restoreFocus) {
         allSitesBtn.focus();
@@ -776,7 +916,7 @@ export function createSiteButtonsController(opts) {
   const handleFilterInput = () => {
     filterQuery = filterInput.value;
     highlightedIndex = 0;
-    renderPopoverList();
+    renderPopoverList(true);
   };
 
   const handlePopoverKeydown = (/** @type {KeyboardEvent} */ ev) => {

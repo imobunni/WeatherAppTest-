@@ -161,6 +161,10 @@ function formatUtcHm(epochMs) {
 export function createRadarControls(overlayHostEl, callbacks) {
   let mobileControlsExpanded = false;
   let lastTiltSignature = '';
+  /** @type {string | null} */
+  let lastLegendSignature = null;
+  /** @type {string | null} */
+  let lastScanMetaSignature = null;
   /** @type {boolean | null} */
   let lastFullscreenState = null;
   /** @type {boolean | null} */
@@ -472,12 +476,24 @@ export function createRadarControls(overlayHostEl, callbacks) {
    * @param {RadarControlsState} state
    */
   function renderLegend(state) {
-    clear(legendBarEl);
     const meta = DEFAULT_LEGEND_META[state.product] ?? DEFAULT_LEGEND_META.REF;
     const legend = state.legendStops;
     const title = legend?.title || meta.title;
     const unit = legend?.unit || meta.unit;
     const stops = legend?.stops ?? [];
+    const rangeFoldedColor = legend?.rangeFoldedColor ?? '';
+
+    let stopsSig = '';
+    for (let i = 0; i < stops.length; i++) {
+      stopsSig += `${stops[i].label}:${stops[i].color}|`;
+    }
+    const nextLegendSignature = `${state.product}\0${title}\0${unit}\0${rangeFoldedColor}\0${stopsSig}`;
+    if (nextLegendSignature === lastLegendSignature) {
+      return;
+    }
+    lastLegendSignature = nextLegendSignature;
+
+    clear(legendBarEl);
 
     legendBarEl.appendChild(
       el('span', { className: 'radar-legend-title' }, `${title} (${unit})`)
@@ -502,14 +518,14 @@ export function createRadarControls(overlayHostEl, callbacks) {
       )
     );
 
-    if (legend?.rangeFoldedColor) {
+    if (rangeFoldedColor) {
       legendBarEl.appendChild(
         el(
           'span',
           { className: 'radar-legend-rf', title: 'Range Folded' },
           el('span', {
             className: 'radar-legend-rf-swatch',
-            style: { backgroundColor: legend.rangeFoldedColor }
+            style: { backgroundColor: rangeFoldedColor }
           }),
           'RF'
         )
@@ -521,6 +537,32 @@ export function createRadarControls(overlayHostEl, callbacks) {
    * @param {RadarControlsState} state
    */
   function renderScanMeta(state) {
+    const hasScanTime = typeof state.scanTimeMs === 'number' && Number.isFinite(state.scanTimeMs);
+    const ageInfo = hasScanTime
+      ? formatScanAge(state.scanTimeMs, state.nowMs ?? Date.now())
+      : null;
+    const activeElev = state.availableElevations.find(
+      (o) => o.elevationNumber === state.elevationNumber
+    );
+    const elevAngle = activeElev ? activeElev.angleDeg.toFixed(1) : '';
+
+    const nextScanMetaSignature = [
+      state.siteId ?? '',
+      state.siteName ?? '',
+      state.siteState ?? '',
+      hasScanTime ? String(state.scanTimeMs) : '',
+      state.timezone ?? '',
+      ageInfo ? String(ageInfo.ageMinutes) : '',
+      state.vcp ?? '',
+      elevAngle,
+      state.loading ? '1' : '0'
+    ].join('\0');
+
+    if (nextScanMetaSignature === lastScanMetaSignature) {
+      return;
+    }
+    lastScanMetaSignature = nextScanMetaSignature;
+
     clear(scanMetaEl);
     const sitePart = state.siteName
       ? `${state.siteId} · ${state.siteName}${state.siteState ? `, ${state.siteState}` : ''}`
@@ -528,10 +570,10 @@ export function createRadarControls(overlayHostEl, callbacks) {
 
     scanMetaEl.appendChild(el('strong', null, sitePart));
 
-    if (typeof state.scanTimeMs === 'number' && Number.isFinite(state.scanTimeMs)) {
-      const utcStr = formatUtcHm(state.scanTimeMs);
-      const localStr = state.timezone ? formatLocalTime(state.scanTimeMs, state.timezone, { includeZone: true }) : '';
-      const ageInfo = formatScanAge(state.scanTimeMs, state.nowMs ?? Date.now());
+    if (hasScanTime && ageInfo) {
+      const scanMs = /** @type {number} */ (state.scanTimeMs);
+      const utcStr = formatUtcHm(scanMs);
+      const localStr = state.timezone ? formatLocalTime(scanMs, state.timezone, { includeZone: true }) : '';
 
       scanMetaEl.appendChild(el('span', { className: 'radar-meta-sep', 'aria-hidden': 'true' }, '·'));
       scanMetaEl.appendChild(el('span', null, localStr ? `${utcStr} (${localStr})` : utcStr));
@@ -548,10 +590,9 @@ export function createRadarControls(overlayHostEl, callbacks) {
     scanMetaEl.appendChild(el('span', { className: 'radar-meta-sep', 'aria-hidden': 'true' }, '·'));
     scanMetaEl.appendChild(el('span', { className: 'radar-vcp-badge' }, formatVcpLabel(state.vcp)));
 
-    const activeElev = state.availableElevations.find((o) => o.elevationNumber === state.elevationNumber);
     if (activeElev) {
       scanMetaEl.appendChild(el('span', { className: 'radar-meta-sep', 'aria-hidden': 'true' }, '·'));
-      scanMetaEl.appendChild(el('span', null, `Tilt ${activeElev.angleDeg.toFixed(1)}°`));
+      scanMetaEl.appendChild(el('span', null, `Tilt ${elevAngle}°`));
     }
 
     scanMetaEl.appendChild(el('span', { className: 'radar-meta-sep', 'aria-hidden': 'true' }, '·'));
