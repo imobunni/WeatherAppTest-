@@ -117,6 +117,11 @@ input[type="range"] {
   outline-offset: 2px;
 }
 
+#main-content:focus,
+#main-content:focus-visible {
+  outline: none;
+}
+
 /* Subtle thin scrollbars */
 * {
   scrollbar-width: thin;

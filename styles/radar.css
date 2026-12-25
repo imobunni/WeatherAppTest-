@@ -559,7 +559,7 @@
   position: absolute;
   left: 12px;
   right: 12px;
-  bottom: 12px;
+  bottom: 28px;
   z-index: var(--z-hud);
   display: flex;
   flex-direction: column;
@@ -826,8 +826,8 @@
   accent-color: var(--accent-sky);
 }
 
-/* Mobile (< 768px) Map & HUD Responsiveness */
-@media (max-width: 767px) {
+/* Mobile (<= 768px) Map & HUD Responsiveness */
+@media (max-width: 768px) {
   .radar-site-switcher-bar {
     top: 8px;
     left: 8px;
@@ -886,10 +886,17 @@
     line-height: 1.25;
   }
 
+  .radar-map-container .leaflet-control-attribution {
+    max-width: 100%;
+    padding: 2px 6px;
+    font-size: 0.625rem;
+    line-height: 1.25;
+  }
+
   .radar-hud-deck {
     left: 8px;
     right: 8px;
-    bottom: 8px;
+    bottom: 36px;
     gap: 6px;
   }
 

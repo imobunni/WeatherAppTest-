@@ -212,6 +212,26 @@ export function createApp(options = {}) {
   const mapCanvasEl = rawMapCanvasEl;
   const overlayHostEl = rawOverlayHostEl;
   const weatherPanelEl = rawWeatherPanelEl;
+  const backgroundRegions = [headerEl, bannerHostEl, weatherPanelEl];
+  /** @type {HTMLElement | null} */
+  let fullscreenTriggerEl = null;
+
+  /**
+   * Mark obscured background regions inert + aria-hidden during fullscreen map mode.
+   * @param {boolean} hidden
+   */
+  function setBackgroundRegionsInert(hidden) {
+    for (const region of backgroundRegions) {
+      region.inert = hidden;
+      if (hidden) {
+        region.setAttribute('inert', '');
+        region.setAttribute('aria-hidden', 'true');
+      } else {
+        region.removeAttribute('inert');
+        region.removeAttribute('aria-hidden');
+      }
+    }
+  }
 
   const prefs = loadPersistedPrefs(storage);
   const initialRawHash = win.location?.hash ?? '';
@@ -1199,10 +1219,42 @@ export function createApp(options = {}) {
   function setFullscreen(forceState) {
     const next = typeof forceState === 'boolean' ? forceState : !isFullscreen;
     if (next === isFullscreen) return;
+
+    if (next) {
+      const activeEl = /** @type {HTMLElement | null} */ (doc.activeElement);
+      fullscreenTriggerEl =
+        activeEl && activeEl !== doc.body && typeof activeEl.focus === 'function'
+          ? activeEl
+          : null;
+    }
+
     isFullscreen = next;
 
     appShellEl.classList.toggle('is-map-fullscreen', isFullscreen);
     mainEl?.classList.toggle('is-map-fullscreen', isFullscreen);
+    setBackgroundRegionsInert(isFullscreen);
+
+    let triggerToRestore = null;
+    if (!isFullscreen) {
+      triggerToRestore = fullscreenTriggerEl;
+      fullscreenTriggerEl = null;
+    }
+
+    /**
+     * Restore focus to the element that triggered fullscreen if still connected.
+     * @param {HTMLElement | null} trigger
+     */
+    const restoreTriggerFocus = (trigger) => {
+      if (
+        !destroyed &&
+        !isFullscreen &&
+        trigger &&
+        trigger.isConnected &&
+        typeof trigger.focus === 'function'
+      ) {
+        trigger.focus();
+      }
+    };
 
     if (isFullscreen) {
       if (mapStageEl && typeof mapStageEl.requestFullscreen === 'function') {
@@ -1229,12 +1281,29 @@ export function createApp(options = {}) {
     ) {
       void Promise.resolve(doc.exitFullscreen())
         .then(() => {
+          restoreTriggerFocus(triggerToRestore);
           if (!destroyed) radarMap.invalidateSize();
         })
-        .catch(() => {});
+        .catch(() => {
+          restoreTriggerFocus(triggerToRestore);
+        });
     }
 
     syncRadarControls();
+
+    if (isFullscreen) {
+      const focusTarget = /** @type {HTMLElement | null} */ (
+        (mapStageEl ?? overlayHostEl).querySelector('[data-testid="radar-fullscreen-btn"]')
+      );
+      if (focusTarget && typeof focusTarget.focus === 'function') {
+        focusTarget.focus();
+      } else if (mapStageEl && typeof mapStageEl.focus === 'function') {
+        mapStageEl.focus();
+      }
+    } else {
+      restoreTriggerFocus(triggerToRestore);
+    }
+
     radarMap.invalidateSize();
     if (typeof win.requestAnimationFrame === 'function') {
       win.requestAnimationFrame(() => {
@@ -1816,6 +1885,12 @@ export function createApp(options = {}) {
   function destroy() {
     if (destroyed) return;
     destroyed = true;
+
+    isFullscreen = false;
+    appShellEl.classList.remove('is-map-fullscreen');
+    mainEl?.classList.remove('is-map-fullscreen');
+    setBackgroundRegionsInert(false);
+    fullscreenTriggerEl = null;
 
     weatherAbort?.abort();
     aqAbort?.abort();

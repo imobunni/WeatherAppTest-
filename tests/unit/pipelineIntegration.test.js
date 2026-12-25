@@ -1495,4 +1495,76 @@ describe('src/main.js app integration & keyboard shortcuts', () => {
 
     app.destroy();
   });
+
+  it('inerts background regions during fullscreen, manages focus on enter/exit, and cleans up on destroy', async () => {
+    const stations = [
+      { id: 'KTLX', name: 'Oklahoma City', state: 'OK', county: 'Oklahoma', lat: 35.3331, lon: -97.2778, elevM: 370, type: 'WSR-88D', region: 'CONUS' }
+    ];
+
+    const app = createApp({
+      leaflet: RealLeaflet,
+      workerBridge: createRadarWorkerBridge({ useWorker: false }),
+      loadStationsFn: async () => /** @type {any} */ (stations),
+      fetchLiveRadarStatusesFn: async () => new Map(),
+      fetchWeatherForecastFn: async () => {
+        throw new Error('skip forecast in fullscreen focus test');
+      },
+      fetchAirQualityFn: async () => {
+        throw new Error('skip aq in fullscreen focus test');
+      },
+      fetchBatchWeatherFn: async () => new Map(),
+      listRecentScansFn: async () => [],
+      fetchScanRangeFn: async () => new Uint8Array(0)
+    });
+
+    await app.stationsReady;
+
+    const appShell = /** @type {HTMLElement} */ (document.getElementById('app-shell'));
+    const headerEl = /** @type {HTMLElement} */ (document.getElementById('app-header'));
+    const bannersEl = /** @type {HTMLElement} */ (document.getElementById('global-banners'));
+    const weatherPanelEl = /** @type {HTMLElement} */ (document.getElementById('weather-panel'));
+    const mapStageEl = /** @type {HTMLElement} */ (document.querySelector('.map-stage'));
+    const fullscreenBtn = /** @type {HTMLButtonElement} */ (
+      document.querySelector('[data-testid="radar-fullscreen-btn"]')
+    );
+    const headerTriggerBtn = /** @type {HTMLButtonElement} */ (
+      headerEl.querySelector('.header-actions button')
+    );
+
+    expect(headerTriggerBtn).not.toBeNull();
+    headerTriggerBtn.focus();
+    expect(document.activeElement).toBe(headerTriggerBtn);
+
+    // Enter fullscreen via 'f' shortcut while focused in header
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'f', bubbles: true }));
+    expect(appShell.classList.contains('is-map-fullscreen')).toBe(true);
+    for (const region of [headerEl, bannersEl, weatherPanelEl]) {
+      expect(region.inert).toBe(true);
+      expect(region.hasAttribute('inert')).toBe(true);
+      expect(region.getAttribute('aria-hidden')).toBe('true');
+    }
+    expect(mapStageEl.contains(document.activeElement)).toBe(true);
+    expect(document.activeElement).toBe(fullscreenBtn);
+
+    // Exit fullscreen via Escape -> clears inert + aria-hidden and restores focus to header trigger
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    expect(appShell.classList.contains('is-map-fullscreen')).toBe(false);
+    for (const region of [headerEl, bannersEl, weatherPanelEl]) {
+      expect(region.inert).toBe(false);
+      expect(region.hasAttribute('inert')).toBe(false);
+      expect(region.hasAttribute('aria-hidden')).toBe(false);
+    }
+    expect(document.activeElement).toBe(headerTriggerBtn);
+
+    // Enter fullscreen again and call destroy() -> must clean up inert, aria-hidden, and class
+    app.setFullscreen(true);
+    expect(headerEl.inert).toBe(true);
+    app.destroy();
+    expect(appShell.classList.contains('is-map-fullscreen')).toBe(false);
+    for (const region of [headerEl, bannersEl, weatherPanelEl]) {
+      expect(region.inert).toBe(false);
+      expect(region.hasAttribute('inert')).toBe(false);
+      expect(region.hasAttribute('aria-hidden')).toBe(false);
+    }
+  });
 });
