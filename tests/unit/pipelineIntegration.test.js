@@ -475,6 +475,206 @@ describe('src/radar/pipeline.js', () => {
     expect(pipeline.hasVolume('CORRUPT')).toBe(false);
     expect(pipeline.getStats().volumeCount).toBe(1);
   });
+
+  it('reuses cached volumeIndex across product switches, tilt switches, Clear-Air toggles, and fallbacks without re-scanning blocks', () => {
+    let decompressCalls = 0;
+    const pipeline = createRadarPipeline({
+      decompressBlock: (blockBytes) => {
+        decompressCalls += 1;
+        return decompress(blockBytes, false);
+      }
+    });
+
+    const key = '2026/12/24/KTLX/KTLX20261224_121500_V06';
+
+    // Cold decode indexes all non-Block-0 blocks once (Block 1, Block 2, Block 3)
+    const refEl1 = pipeline.processScanBytes({
+      volumeKey: key,
+      bytes: synth.fullBytes,
+      product: 'REF',
+      size: 64
+    });
+    expect(refEl1.cacheHit).toBe(false);
+    expect(refEl1.sweep?.elevationNumber).toBe(1);
+    expect(decompressCalls).toBe(3);
+
+    // Product switch REF -> VEL (split-cut partner El#2)
+    const velEl1 = pipeline.processScanBytes({
+      volumeKey: key,
+      bytes: synth.fullBytes,
+      product: 'VEL',
+      elevationNumber: 1,
+      size: 64
+    });
+    expect(velEl1.cacheHit).toBe(false);
+    expect(velEl1.sweep?.elevationNumber).toBe(2);
+    expect(velEl1.resolvedElevationNumber).toBe(1);
+    expect(decompressCalls).toBe(3);
+
+    // Tilt switch El#1 -> El#3 (REF)
+    const refEl3 = pipeline.processScanBytes({
+      volumeKey: key,
+      bytes: synth.fullBytes,
+      product: 'REF',
+      elevationNumber: 3,
+      size: 64
+    });
+    expect(refEl3.cacheHit).toBe(false);
+    expect(refEl3.sweep?.elevationNumber).toBe(3);
+    expect(decompressCalls).toBe(3);
+
+    // Incompatible elevation fallback (El#3 REF-only with product VEL -> falls back to El#2)
+    const velFallback = pipeline.processScanBytes({
+      volumeKey: key,
+      bytes: synth.fullBytes,
+      product: 'VEL',
+      elevationNumber: 3,
+      size: 64
+    });
+    expect(velFallback.cacheHit).toBe(false);
+    expect(velFallback.sweep?.elevationNumber).toBe(2);
+    expect(velFallback.resolvedElevationNumber).toBe(1);
+    expect(decompressCalls).toBe(3);
+
+    // 16-bit ZDR switch + Clear-Air toggle
+    const zdr = pipeline.processScanBytes({
+      volumeKey: key,
+      bytes: synth.fullBytes,
+      product: 'ZDR',
+      elevationNumber: 1,
+      size: 64
+    });
+    expect(zdr.sweep?.product).toBe('ZDR');
+    expect(decompressCalls).toBe(3);
+
+    const clearAir = pipeline.processScanBytes({
+      volumeKey: key,
+      bytes: synth.fullBytes,
+      product: 'REF',
+      showClearAir: true,
+      size: 64
+    });
+    expect(clearAir.cacheHit).toBe(false);
+    expect(decompressCalls).toBe(3);
+  });
+
+  it('scans only newly arrived complete LDM blocks on continuation appends and preserves cached entry if a continuation is corrupt', () => {
+    // Build a volume where El#1 spans Block 1 and Block 2
+    const header = buildVolumeHeader({ icao: 'KTLX' });
+    const gates20 = new Array(20).fill(140);
+    const velGates = new Array(20).fill(150);
+
+    const el1FirstHalf = [];
+    const el1SecondHalf = [];
+    for (let i = 0; i < 6; i++) {
+      el1FirstHalf.push(
+        buildMsg31({
+          icao: 'KTLX',
+          azNum: i + 1,
+          azDeg: i * 30,
+          radStatus: i === 0 ? 3 : 1,
+          elNum: 1,
+          elDeg: 0.5,
+          moments: [{ tag: 'REF', wordSize: 8, scale: 2, offset: 66, gates: gates20 }]
+        })
+      );
+      el1SecondHalf.push(
+        buildMsg31({
+          icao: 'KTLX',
+          azNum: i + 7,
+          azDeg: (i + 6) * 30,
+          radStatus: i === 5 ? 2 : 1,
+          elNum: 1,
+          elDeg: 0.5,
+          moments: [{ tag: 'REF', wordSize: 8, scale: 2, offset: 66, gates: gates20 }]
+        })
+      );
+    }
+    const el2Cut = [
+      buildMsg31({
+        icao: 'KTLX',
+        azNum: 1,
+        azDeg: 90,
+        radStatus: 4,
+        elNum: 2,
+        elDeg: 0.5,
+        moments: [{ tag: 'VEL', wordSize: 8, scale: 2, offset: 129, gates: velGates }]
+      })
+    ];
+
+    const block0 = buildLdmBlock(buildLegacyMetaMsg5(215), false);
+    const block1 = buildLdmBlock(concatFrames(el1FirstHalf), false);
+    const block2 = buildLdmBlock(concatFrames(el1SecondHalf), false);
+    const block3 = buildLdmBlock(concatFrames(el2Cut), true);
+
+    const fullBytes = concatFrames([header, block0, block1, block2, block3]);
+    const prefix1 = fullBytes.subarray(0, header.length + block0.length + block1.length + 5);
+
+    const decompressedBlockSizes = [];
+    const pipeline = createRadarPipeline({
+      decompressBlock: (blockBytes) => {
+        decompressedBlockSizes.push(blockBytes.byteLength);
+        return decompress(blockBytes, false);
+      }
+    });
+
+    const key = '2026/12/24/KTLX/KTLX20261224_122000_V06';
+
+    // Step 1: Prefix through Block 1 (El#1 incomplete: 6 radials)
+    const res1 = pipeline.processScanBytes({
+      volumeKey: key,
+      bytes: prefix1,
+      product: 'REF',
+      size: 64
+    });
+    expect(res1.needsMoreBytes).toBe(true);
+    expect(res1.sweep?.radialCount).toBe(6);
+    expect(decompressedBlockSizes).toEqual([block1.length - 4]);
+
+    // Step 2: Corrupt continuation append (bad bzip2 block after Block 1) must throw without poisoning cached entry
+    const corruptBlock2 = new Uint8Array(block2.length);
+    new DataView(corruptBlock2.buffer).setInt32(0, -(block2.length - 4), false);
+    corruptBlock2[4] = 0x42; // 'B'
+    corruptBlock2[5] = 0x5a; // 'Z'
+    corruptBlock2[6] = 0x68; // 'h'
+    corruptBlock2[7] = 0x39; // '9' (corrupt payload)
+    const corruptContinuation = concatFrames([header, block0, block1, corruptBlock2]);
+
+    expect(() =>
+      pipeline.processScanBytes({
+        volumeKey: key,
+        bytes: corruptContinuation,
+        product: 'REF',
+        size: 64
+      })
+    ).toThrow();
+
+    // Cached entry from Step 1 is still intact
+    const retry1 = pipeline.processScanBytes({
+      volumeKey: key,
+      bytes: prefix1,
+      product: 'REF',
+      size: 64
+    });
+    expect(retry1.cacheHit).toBe(true);
+    expect(retry1.sweep?.radialCount).toBe(6);
+
+    // Step 3: Valid full continuation scans ONLY Block 2 and Block 3 (never re-decompresses Block 1)
+    const beforeStep3Count = decompressedBlockSizes.length;
+    const res2 = pipeline.processScanBytes({
+      volumeKey: key,
+      bytes: fullBytes,
+      product: 'REF',
+      size: 64
+    });
+    expect(res2.needsMoreBytes).toBe(false);
+    expect(res2.sweep?.radialCount).toBe(12);
+    expect(res2.availableProducts).toEqual(['REF', 'VEL']);
+    expect(decompressedBlockSizes.slice(beforeStep3Count)).toEqual([
+      block2.length - 4,
+      block3.length - 4
+    ]);
+  });
 });
 
 describe('src/radar/workerBridge.js', () => {
