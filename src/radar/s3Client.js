@@ -3,6 +3,7 @@
  */
 
 export const S3_ARCHIVE_BUCKET_URL = 'https://unidata-nexrad-level2.s3.amazonaws.com/';
+export const MAX_LIST_XML_CHARS = 5 * 1024 * 1024;
 
 const VALID_SCAN_KEY_RE = /([A-Z0-9]{4})(\d{4})(\d{2})(\d{2})_(\d{2})(\d{2})(\d{2})_V0[68]$/;
 const MAX_LIST_PAGES = 25;
@@ -33,7 +34,7 @@ const MAX_LIST_PAGES = 25;
  */
 
 /**
- * Decode basic XML entities in fallback regex parser.
+ * Decode basic XML entities in fallback linear parser.
  * @param {string} str
  * @returns {string}
  */
@@ -47,42 +48,170 @@ function decodeXmlEntities(str) {
 }
 
 /**
- * Extract the text content of the first matching XML tag via regex.
+ * Return true if the character code is XML whitespace (space, tab, LF, CR).
+ * @param {number} code
+ * @returns {boolean}
+ */
+function isXmlWhitespace(code) {
+  return code === 32 || code === 9 || code === 10 || code === 13;
+}
+
+/**
+ * Find the next matching closing tag `</tagName>` (allowing optional XML whitespace before `>`)
+ * starting at or after `fromIndex` using linear scanning.
+ * @param {string} xml
+ * @param {string} closePrefix
+ * @param {number} fromIndex
+ * @returns {{ start: number, end: number } | null}
+ */
+function findCloseTag(xml, closePrefix, fromIndex) {
+  let pos = fromIndex;
+  while (pos < xml.length) {
+    const start = xml.indexOf(closePrefix, pos);
+    if (start === -1) {
+      return null;
+    }
+    let i = start + closePrefix.length;
+    while (i < xml.length && isXmlWhitespace(xml.charCodeAt(i))) {
+      i += 1;
+    }
+    if (i < xml.length && xml.charCodeAt(i) === 62 /* '>' */) {
+      return { start, end: i + 1 };
+    }
+    pos = start + closePrefix.length;
+  }
+  return null;
+}
+
+/**
+ * Find the next `<tagName ...>...</tagName>` (or self-closing `<tagName .../>`)
+ * starting at or after `fromIndex` using monotonic linear `indexOf` scanning.
+ * @param {string} xml
+ * @param {string} tagName
+ * @param {number} fromIndex
+ * @returns {{ contentStart: number, contentEnd: number, nextIndex: number } | null}
+ */
+function findNextTag(xml, tagName, fromIndex) {
+  const openPrefix = `<${tagName}`;
+  const closePrefix = `</${tagName}`;
+  let pos = fromIndex;
+
+  while (pos < xml.length) {
+    const start = xml.indexOf(openPrefix, pos);
+    if (start === -1) {
+      return null;
+    }
+    const afterName = start + openPrefix.length;
+    if (afterName >= xml.length) {
+      return null;
+    }
+
+    const nextCode = xml.charCodeAt(afterName);
+    if (nextCode === 62 /* '>' */) {
+      const contentStart = afterName + 1;
+      const closeMatch = findCloseTag(xml, closePrefix, contentStart);
+      if (!closeMatch) {
+        return null;
+      }
+      return {
+        contentStart,
+        contentEnd: closeMatch.start,
+        nextIndex: closeMatch.end
+      };
+    }
+
+    if (nextCode === 47 /* '/' */) {
+      if (afterName + 1 < xml.length && xml.charCodeAt(afterName + 1) === 62 /* '>' */) {
+        return {
+          contentStart: afterName,
+          contentEnd: afterName,
+          nextIndex: afterName + 2
+        };
+      }
+      pos = afterName;
+      continue;
+    }
+
+    if (!isXmlWhitespace(nextCode)) {
+      pos = afterName;
+      continue;
+    }
+
+    const gtIndex = xml.indexOf('>', afterName);
+    if (gtIndex === -1) {
+      return null;
+    }
+
+    if (xml.charCodeAt(gtIndex - 1) === 47 /* '/' */) {
+      return {
+        contentStart: gtIndex,
+        contentEnd: gtIndex,
+        nextIndex: gtIndex + 1
+      };
+    }
+
+    const contentStart = gtIndex + 1;
+    const closeMatch = findCloseTag(xml, closePrefix, contentStart);
+    if (!closeMatch) {
+      return null;
+    }
+    return {
+      contentStart,
+      contentEnd: closeMatch.start,
+      nextIndex: closeMatch.end
+    };
+  }
+
+  return null;
+}
+
+/**
+ * Extract the text content of the first matching XML tag via linear scanning.
  * @param {string} xml
  * @param {string} tagName
  * @returns {string | null}
  */
-function extractTagTextRegex(xml, tagName) {
-  const re = new RegExp(`<${tagName}(?:\\s[^>]*)?>([\\s\\S]*?)</${tagName}>`);
-  const match = re.exec(xml);
-  return match ? decodeXmlEntities(match[1].trim()) : null;
+function extractTagTextLinear(xml, tagName) {
+  const match = findNextTag(xml, tagName, 0);
+  if (!match) {
+    return null;
+  }
+  return decodeXmlEntities(xml.slice(match.contentStart, match.contentEnd).trim());
 }
 
 /**
- * Parse S3 ListObjectsV2 XML response via regex fallback (for WebWorker or bare Node).
+ * Parse S3 ListObjectsV2 XML response via linear scanning (for WebWorker or bare Node
+ * where globalThis.DOMParser is unavailable).
  * @param {string} xmlText
  * @returns {ParsedListObjectsResult}
  */
 function parseListObjectsXmlFallback(xmlText) {
   /** @type {S3RawKeyEntry[]} */
   const keys = [];
-  const contentsRe = /<Contents(?:\s[^>]*)?>([\s\S]*?)<\/Contents>/g;
-  let match = contentsRe.exec(xmlText);
-  while (match !== null) {
-    const block = match[1];
-    const key = extractTagTextRegex(block, 'Key');
-    const sizeText = extractTagTextRegex(block, 'Size');
-    const lastModified = extractTagTextRegex(block, 'LastModified') ?? '';
+  let cursor = 0;
+
+  while (cursor < xmlText.length) {
+    const match = findNextTag(xmlText, 'Contents', cursor);
+    if (!match) {
+      break;
+    }
+    cursor = match.nextIndex;
+    if (match.contentEnd <= match.contentStart) {
+      continue;
+    }
+    const block = xmlText.slice(match.contentStart, match.contentEnd);
+    const key = extractTagTextLinear(block, 'Key');
+    const sizeText = extractTagTextLinear(block, 'Size');
+    const lastModified = extractTagTextLinear(block, 'LastModified') ?? '';
     const size = sizeText !== null ? Number.parseInt(sizeText, 10) : NaN;
     if (key && Number.isFinite(size) && size > 0) {
       keys.push({ key, size, lastModified });
     }
-    match = contentsRe.exec(xmlText);
   }
 
-  const truncatedText = extractTagTextRegex(xmlText, 'IsTruncated');
+  const truncatedText = extractTagTextLinear(xmlText, 'IsTruncated');
   const isTruncated = truncatedText?.toLowerCase() === 'true';
-  const token = extractTagTextRegex(xmlText, 'NextContinuationToken');
+  const token = extractTagTextLinear(xmlText, 'NextContinuationToken');
 
   return {
     keys,
@@ -108,12 +237,21 @@ function getFirstElementText(node, tagName) {
 
 /**
  * Parse AWS S3 ListObjectsV2 XML into normalized key entries and pagination info.
- * Uses globalThis.DOMParser when available in browser/jsdom, with regex fallback in Workers/Node.
+ * Uses globalThis.DOMParser when available in browser/jsdom, with a linear scanner
+ * fallback strictly for runtimes where globalThis.DOMParser is unavailable.
  * @param {string} xmlText
  * @returns {ParsedListObjectsResult}
  */
 export function parseListObjectsXml(xmlText) {
-  if (typeof xmlText !== 'string' || !xmlText.trim()) {
+  if (typeof xmlText !== 'string') {
+    return { keys: [], isTruncated: false, nextContinuationToken: null };
+  }
+  if (xmlText.length > MAX_LIST_XML_CHARS) {
+    throw new Error(
+      `S3 ListObjectsV2 XML response exceeds maximum allowed size (${MAX_LIST_XML_CHARS} characters)`
+    );
+  }
+  if (!xmlText.trim()) {
     return { keys: [], isTruncated: false, nextContinuationToken: null };
   }
 
@@ -126,31 +264,32 @@ export function parseListObjectsXml(xmlText) {
       const doc = new ParserCtor().parseFromString(xmlText, 'application/xml');
       const parseErrors = doc.getElementsByTagName('parsererror');
       const listResults = doc.getElementsByTagName('ListBucketResult');
-      if ((!parseErrors || parseErrors.length === 0) && listResults && listResults.length > 0) {
-        /** @type {S3RawKeyEntry[]} */
-        const keys = [];
-        const contentsNodes = doc.getElementsByTagName('Contents');
-        for (let i = 0; i < contentsNodes.length; i++) {
-          const item = contentsNodes[i];
-          const key = getFirstElementText(item, 'Key');
-          const sizeText = getFirstElementText(item, 'Size');
-          const lastModified = getFirstElementText(item, 'LastModified') ?? '';
-          const size = sizeText !== null ? Number.parseInt(sizeText, 10) : NaN;
-          if (key && Number.isFinite(size) && size > 0) {
-            keys.push({ key, size, lastModified });
-          }
-        }
-        const truncatedText = getFirstElementText(doc, 'IsTruncated');
-        const isTruncated = truncatedText?.toLowerCase() === 'true';
-        const token = getFirstElementText(doc, 'NextContinuationToken');
-        return {
-          keys,
-          isTruncated,
-          nextContinuationToken: token && token.length > 0 ? token : null
-        };
+      if ((parseErrors && parseErrors.length > 0) || !listResults || listResults.length === 0) {
+        return { keys: [], isTruncated: false, nextContinuationToken: null };
       }
+      /** @type {S3RawKeyEntry[]} */
+      const keys = [];
+      const contentsNodes = doc.getElementsByTagName('Contents');
+      for (let i = 0; i < contentsNodes.length; i++) {
+        const item = contentsNodes[i];
+        const key = getFirstElementText(item, 'Key');
+        const sizeText = getFirstElementText(item, 'Size');
+        const lastModified = getFirstElementText(item, 'LastModified') ?? '';
+        const size = sizeText !== null ? Number.parseInt(sizeText, 10) : NaN;
+        if (key && Number.isFinite(size) && size > 0) {
+          keys.push({ key, size, lastModified });
+        }
+      }
+      const truncatedText = getFirstElementText(doc, 'IsTruncated');
+      const isTruncated = truncatedText?.toLowerCase() === 'true';
+      const token = getFirstElementText(doc, 'NextContinuationToken');
+      return {
+        keys,
+        isTruncated,
+        nextContinuationToken: token && token.length > 0 ? token : null
+      };
     } catch {
-      // Fall through to regex parser
+      return { keys: [], isTruncated: false, nextContinuationToken: null };
     }
   }
 
@@ -191,6 +330,86 @@ function formatUtcPrefix(date, icao) {
 }
 
 /**
+ * Read an S3 ListObjectsV2 XML response body while enforcing MAX_LIST_XML_CHARS.
+ * @param {Response} response
+ * @param {string} prefix
+ * @returns {Promise<string>}
+ */
+async function readBoundedXmlResponse(response, prefix) {
+  const contentLengthHeader =
+    response.headers && typeof response.headers.get === 'function'
+      ? response.headers.get('content-length')
+      : null;
+  if (contentLengthHeader !== null) {
+    const contentLength = Number.parseInt(contentLengthHeader, 10);
+    if (Number.isFinite(contentLength) && contentLength > MAX_LIST_XML_CHARS) {
+      if (response.body && typeof response.body.cancel === 'function') {
+        await response.body.cancel().catch(() => {});
+      }
+      throw new Error(
+        `S3 ListObjectsV2 response for ${prefix} exceeds maximum allowed size (${MAX_LIST_XML_CHARS} bytes)`
+      );
+    }
+  }
+
+  if (response.body && typeof response.body.getReader === 'function') {
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder('utf-8');
+    /** @type {string[]} */
+    const chunks = [];
+    let totalBytes = 0;
+    let totalChars = 0;
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) {
+          break;
+        }
+        if (value) {
+          totalBytes += value.byteLength;
+          if (totalBytes > MAX_LIST_XML_CHARS) {
+            await reader.cancel().catch(() => {});
+            throw new Error(
+              `S3 ListObjectsV2 response for ${prefix} exceeds maximum allowed size (${MAX_LIST_XML_CHARS} bytes)`
+            );
+          }
+          const decoded = decoder.decode(value, { stream: true });
+          totalChars += decoded.length;
+          if (totalChars > MAX_LIST_XML_CHARS) {
+            await reader.cancel().catch(() => {});
+            throw new Error(
+              `S3 ListObjectsV2 response for ${prefix} exceeds maximum allowed size (${MAX_LIST_XML_CHARS} characters)`
+            );
+          }
+          chunks.push(decoded);
+        }
+      }
+      const tail = decoder.decode();
+      if (tail) {
+        totalChars += tail.length;
+        if (totalChars > MAX_LIST_XML_CHARS) {
+          throw new Error(
+            `S3 ListObjectsV2 response for ${prefix} exceeds maximum allowed size (${MAX_LIST_XML_CHARS} characters)`
+          );
+        }
+        chunks.push(tail);
+      }
+      return chunks.join('');
+    } finally {
+      reader.releaseLock();
+    }
+  }
+
+  const xmlText = await response.text();
+  if (xmlText.length > MAX_LIST_XML_CHARS) {
+    throw new Error(
+      `S3 ListObjectsV2 response for ${prefix} exceeds maximum allowed size (${MAX_LIST_XML_CHARS} characters)`
+    );
+  }
+  return xmlText;
+}
+
+/**
  * List all valid (_V06 / _V08, excluding *_MDM) scans under a single UTC day prefix,
  * following continuation-token pagination so the newest scans of the day are reached.
  * @param {string} prefix
@@ -219,7 +438,7 @@ async function fetchPrefixScans(prefix, icao, opts) {
     if (!response.ok) {
       throw new Error(`S3 ListObjectsV2 failed for ${prefix}: HTTP ${response.status}`);
     }
-    const xmlText = await response.text();
+    const xmlText = await readBoundedXmlResponse(response, prefix);
     const parsed = parseListObjectsXml(xmlText);
 
     for (const item of parsed.keys) {

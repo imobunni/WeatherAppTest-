@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  MAX_LIST_XML_CHARS,
   S3_ARCHIVE_BUCKET_URL,
   fetchScanRange,
   listRecentScans,
@@ -275,5 +276,162 @@ describe('src/radar/s3Client.js', () => {
       fetchImpl: /** @type {typeof fetch} */ (/** @type {unknown} */ (fetchMock))
     });
     expect(scansFrac).toEqual([]);
+  });
+
+  it('does not fall through to fallback parser when DOMParser reports parsererror or missing ListBucketResult', () => {
+    expect(typeof globalThis.DOMParser).toBe('function');
+
+    // Malformed XML containing a valid-looking <Contents> block that fallback would extract
+    const malformedXml = `<ListBucketResult>
+      <Contents>
+        <Key>2026/12/24/KTLX/KTLX20261224_001000_V06</Key>
+        <Size>1809449</Size>
+      </Contents>
+      <UnclosedTag>
+    </ListBucketResult>`;
+    expect(parseListObjectsXml(malformedXml)).toEqual({
+      keys: [],
+      isTruncated: false,
+      nextContinuationToken: null
+    });
+
+    // Well-formed XML lacking ListBucketResult root element
+    const nonListBucketXml = `<?xml version="1.0" encoding="UTF-8"?>
+    <Error>
+      <Contents>
+        <Key>2026/12/24/KTLX/KTLX20261224_001000_V06</Key>
+        <Size>1809449</Size>
+      </Contents>
+    </Error>`;
+    expect(parseListObjectsXml(nonListBucketXml)).toEqual({
+      keys: [],
+      isTruncated: false,
+      nextContinuationToken: null
+    });
+  });
+
+  it('rejects oversized XML in parseListObjectsXml and listRecentScans', async () => {
+    const oversized = 'a'.repeat(MAX_LIST_XML_CHARS + 1);
+    expect(() => parseListObjectsXml(oversized)).toThrow(/maximum allowed size/i);
+
+    // Reject via Content-Length header before reading response.text()
+    const textSpy = vi.fn(async () => '');
+    const fetchHeaderTooBig = vi.fn(async () => ({
+      ok: true,
+      status: 200,
+      headers: { get: (name) => (name.toLowerCase() === 'content-length' ? String(MAX_LIST_XML_CHARS + 1) : null) },
+      text: textSpy
+    }));
+    await expect(
+      listRecentScans('KTLX', {
+        limit: 1,
+        now: new Date('2026-12-24T02:00:00Z'),
+        fetchImpl: /** @type {typeof fetch} */ (/** @type {unknown} */ (fetchHeaderTooBig))
+      })
+    ).rejects.toThrow(/maximum allowed size/i);
+    expect(textSpy).not.toHaveBeenCalled();
+
+    // Reject via ReadableStream body without Content-Length
+    const chunk = new Uint8Array(1024 * 1024).fill(65);
+    const cancelSpy = vi.fn(async () => {});
+    let reads = 0;
+    const fetchStreamTooBig = vi.fn(async () => ({
+      ok: true,
+      status: 200,
+      headers: { get: () => null },
+      body: {
+        getReader: () => ({
+          read: async () => {
+            reads += 1;
+            return reads <= 10 ? { done: false, value: chunk } : { done: true, value: undefined };
+          },
+          cancel: cancelSpy,
+          releaseLock: () => {}
+        })
+      }
+    }));
+    await expect(
+      listRecentScans('KTLX', {
+        limit: 1,
+        now: new Date('2026-12-24T02:00:00Z'),
+        fetchImpl: /** @type {typeof fetch} */ (/** @type {unknown} */ (fetchStreamTooBig))
+      })
+    ).rejects.toThrow(/maximum allowed size/i);
+    expect(cancelSpy).toHaveBeenCalledTimes(1);
+    expect(reads).toBeLessThanOrEqual(6);
+
+    // Reject via response.text() fallback when body is absent
+    const fetchTextTooBig = vi.fn(async () => ({
+      ok: true,
+      status: 200,
+      text: async () => oversized
+    }));
+    await expect(
+      listRecentScans('KTLX', {
+        limit: 1,
+        now: new Date('2026-12-24T02:00:00Z'),
+        fetchImpl: /** @type {typeof fetch} */ (/** @type {unknown} */ (fetchTextTooBig))
+      })
+    ).rejects.toThrow(/maximum allowed size/i);
+  });
+
+  it('handles repeated unclosed <Contents> tags in linear time with and without DOMParser', async () => {
+    const payload = '<' + '<Contents>'.repeat(8000);
+    const fetchImpl = /** @type {typeof fetch} */ (
+      /** @type {unknown} */ (async () => ({ ok: true, status: 200, text: async () => payload }))
+    );
+
+    const t0Dom = performance.now();
+    const domResult = await listRecentScans('KTLX', { limit: 1, fetchImpl });
+    const domElapsedMs = performance.now() - t0Dom;
+    expect(domResult).toEqual([]);
+    expect(domElapsedMs).toBeLessThan(50);
+
+    // @ts-expect-error testing fallback linear scanner when DOMParser is absent
+    globalThis.DOMParser = undefined;
+    const t0Fallback = performance.now();
+    const fallbackResult = await listRecentScans('KTLX', { limit: 1, fetchImpl });
+    const fallbackElapsedMs = performance.now() - t0Fallback;
+    expect(fallbackResult).toEqual([]);
+    expect(fallbackElapsedMs).toBeLessThan(50);
+  });
+
+  it('handles attributes, whitespace, self-closing tags, and prefix collisions in fallback parser', () => {
+    const xml = `<?xml version="1.0" encoding="UTF-8"?>
+<ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/">
+  <KeyCount>2</KeyCount>
+  <ContentsExtra>
+    <Key>2026/12/24/KTLX/KTLX20261224_999999_V06</Key>
+    <Size>999999</Size>
+  </ContentsExtra>
+  <Contents/>
+  <Contents attr="1" />
+  <Contents attr="1" >
+    <Key xml:space="preserve">2026/12/24/KTLX/KTLX20261224_001000_V06</Key >
+    <LastModified >2026-12-24T00:15:10.000Z</LastModified>
+    <Size unit="bytes">1809449</Size>
+  </Contents >
+  <IsTruncated >true</IsTruncated>
+  <NextContinuationToken/>
+</ListBucketResult>`;
+
+    const viaDom = parseListObjectsXml(xml);
+
+    // @ts-expect-error testing fallback linear scanner when DOMParser is absent
+    globalThis.DOMParser = undefined;
+    const viaFallback = parseListObjectsXml(xml);
+
+    expect(viaFallback).toEqual(viaDom);
+    expect(viaFallback).toEqual({
+      keys: [
+        {
+          key: '2026/12/24/KTLX/KTLX20261224_001000_V06',
+          size: 1809449,
+          lastModified: '2026-12-24T00:15:10.000Z'
+        }
+      ],
+      isTruncated: true,
+      nextContinuationToken: null
+    });
   });
 });
