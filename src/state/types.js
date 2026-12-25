@@ -94,36 +94,23 @@
  * @property {number} apparentTemperatureC
  * @property {boolean} isDay
  * @property {number} precipitationMm
- * @property {number} rainMm
- * @property {number} showersMm
- * @property {number} snowfallCm
  * @property {number} weatherCode
  * @property {number} cloudCover
  * @property {number} pressureMslHpa
- * @property {number} surfacePressureHpa
  * @property {number} windSpeedKmh
  * @property {number} windDirectionDeg
  * @property {number} windGustsKmh
  * @property {number} dewPointC
  * @property {number} visibilityM
  * @property {number} uvIndex
- * @property {number} precipitationProbability
  *
  * @typedef {Object} HourlyForecastData
  * @property {string[]} time
  * @property {Array<number | null>} temperatureC
- * @property {Array<number | null>} apparentTemperatureC
- * @property {Array<number | null>} relativeHumidity
- * @property {Array<number | null>} dewPointC
  * @property {Array<number | null>} precipitationProbability
- * @property {Array<number | null>} precipitationMm
  * @property {Array<number | null>} weatherCode
  * @property {Array<number | null>} windSpeedKmh
  * @property {Array<number | null>} windDirectionDeg
- * @property {Array<number | null>} windGustsKmh
- * @property {Array<number | null>} visibilityM
- * @property {Array<number | null>} uvIndex
- * @property {Array<number | null>} cloudCover
  * @property {Array<number | null>} pressureMslHpa
  * @property {boolean[]} isDay
  *
@@ -142,7 +129,6 @@
  * @property {Array<number | null>} precipitationProbabilityMax
  * @property {Array<number | null>} windSpeedMaxKmh
  * @property {Array<number | null>} windGustsMaxKmh
- * @property {Array<number | null>} windDirectionDominantDeg
  *
  * @typedef {Object} WeatherForecastPayload
  * @property {number} latitude
@@ -158,7 +144,7 @@
  *
  * @typedef {'Good' | 'Moderate' | 'Unhealthy for Sensitive Groups' | 'Unhealthy' | 'Very Unhealthy' | 'Hazardous' | 'Unknown'} AirQualityCategory
  *
- * @typedef {Object} AirQualityPollutantMap
+ * @typedef {Object} AirQualitySubIndexMap
  * @property {number | null} pm25
  * @property {number | null} pm10
  * @property {number | null} ozone
@@ -166,26 +152,24 @@
  * @property {number | null} so2
  * @property {number | null} co
  *
+ * @typedef {Object} AirQualityPollutantMap
+ * @property {number | null} pm25
+ * @property {number | null} pm10
+ * @property {number | null} ozone
+ * @property {number | null} no2
+ * @property {number | null} co
+ *
  * @typedef {Object} DominantPollutant
  * @property {'pm25' | 'pm10' | 'ozone' | 'no2' | 'so2' | 'co'} key
  * @property {string} label
  * @property {number} subIndex
  *
- * @typedef {Object} AirQualityHourlyData
- * @property {string[]} time
- * @property {Array<number | null>} usAqi
- * @property {Array<number | null>} pm25
- * @property {Array<number | null>} ozone
- * @property {Array<number | null>} uvIndex
- *
  * @typedef {Object} AirQualityPayload
  * @property {number | null} usAqi
  * @property {AirQualityCategory} category
  * @property {DominantPollutant | null} dominantPollutant
- * @property {AirQualityPollutantMap} subIndices
+ * @property {AirQualitySubIndexMap} subIndices
  * @property {AirQualityPollutantMap} pollutants
- * @property {number | null} uvIndex
- * @property {AirQualityHourlyData} hourly
  * @property {string} timezone
  * @property {number} utcOffsetSeconds
  * @property {number} fetchedAtMs

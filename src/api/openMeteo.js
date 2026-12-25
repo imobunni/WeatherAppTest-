@@ -19,36 +19,23 @@ const CURRENT_VARS = [
   'apparent_temperature',
   'is_day',
   'precipitation',
-  'rain',
-  'showers',
-  'snowfall',
   'weather_code',
   'cloud_cover',
   'pressure_msl',
-  'surface_pressure',
   'wind_speed_10m',
   'wind_direction_10m',
   'wind_gusts_10m',
   'dew_point_2m',
   'visibility',
-  'uv_index',
-  'precipitation_probability'
+  'uv_index'
 ].join(',');
 
 const HOURLY_VARS = [
   'temperature_2m',
-  'apparent_temperature',
-  'relative_humidity_2m',
-  'dew_point_2m',
   'precipitation_probability',
-  'precipitation',
   'weather_code',
   'wind_speed_10m',
   'wind_direction_10m',
-  'wind_gusts_10m',
-  'visibility',
-  'uv_index',
-  'cloud_cover',
   'pressure_msl',
   'is_day'
 ].join(',');
@@ -66,8 +53,7 @@ const DAILY_VARS = [
   'precipitation_sum',
   'precipitation_probability_max',
   'wind_speed_10m_max',
-  'wind_gusts_10m_max',
-  'wind_direction_10m_dominant'
+  'wind_gusts_10m_max'
 ].join(',');
 
 const AQ_CURRENT_VARS = [
@@ -82,16 +68,7 @@ const AQ_CURRENT_VARS = [
   'pm10',
   'ozone',
   'nitrogen_dioxide',
-  'sulphur_dioxide',
-  'carbon_monoxide',
-  'uv_index'
-].join(',');
-
-const AQ_HOURLY_VARS = [
-  'us_aqi',
-  'pm2_5',
-  'ozone',
-  'uv_index'
+  'carbon_monoxide'
 ].join(',');
 
 /** @type {Map<string, { expiresAtMs: number, data: WeatherForecastPayload }>} */
@@ -390,36 +367,23 @@ export async function fetchWeatherForecast(lat, lon, options = {}) {
       apparentTemperatureC: toFiniteNumber(cur.apparent_temperature),
       isDay: cur.is_day !== 0 && cur.is_day !== false,
       precipitationMm: toFiniteNumber(cur.precipitation),
-      rainMm: toFiniteNumber(cur.rain),
-      showersMm: toFiniteNumber(cur.showers),
-      snowfallCm: toFiniteNumber(cur.snowfall),
       weatherCode: toFiniteNumber(cur.weather_code, -1),
       cloudCover: toFiniteNumber(cur.cloud_cover),
       pressureMslHpa: toFiniteNumber(cur.pressure_msl),
-      surfacePressureHpa: toFiniteNumber(cur.surface_pressure),
       windSpeedKmh: toFiniteNumber(cur.wind_speed_10m),
       windDirectionDeg: toFiniteNumber(cur.wind_direction_10m),
       windGustsKmh: toFiniteNumber(cur.wind_gusts_10m),
       dewPointC: toFiniteNumber(cur.dew_point_2m),
       visibilityM: toFiniteNumber(cur.visibility),
-      uvIndex: toFiniteNumber(cur.uv_index),
-      precipitationProbability: toFiniteNumber(cur.precipitation_probability)
+      uvIndex: toFiniteNumber(cur.uv_index)
     },
     hourly: {
       time: mapStringArray(hr.time),
       temperatureC: mapNumberArray(hr.temperature_2m),
-      apparentTemperatureC: mapNumberArray(hr.apparent_temperature),
-      relativeHumidity: mapNumberArray(hr.relative_humidity_2m),
-      dewPointC: mapNumberArray(hr.dew_point_2m),
       precipitationProbability: mapNumberArray(hr.precipitation_probability),
-      precipitationMm: mapNumberArray(hr.precipitation),
       weatherCode: mapNumberArray(hr.weather_code),
       windSpeedKmh: mapNumberArray(hr.wind_speed_10m),
       windDirectionDeg: mapNumberArray(hr.wind_direction_10m),
-      windGustsKmh: mapNumberArray(hr.wind_gusts_10m),
-      visibilityM: mapNumberArray(hr.visibility),
-      uvIndex: mapNumberArray(hr.uv_index),
-      cloudCover: mapNumberArray(hr.cloud_cover),
       pressureMslHpa: mapNumberArray(hr.pressure_msl),
       isDay: Array.isArray(hr.is_day) ? hr.is_day.map((v) => v !== 0 && v !== false) : []
     },
@@ -437,8 +401,7 @@ export async function fetchWeatherForecast(lat, lon, options = {}) {
       precipitationSumMm: mapNumberArray(dy.precipitation_sum),
       precipitationProbabilityMax: mapNumberArray(dy.precipitation_probability_max),
       windSpeedMaxKmh: mapNumberArray(dy.wind_speed_10m_max),
-      windGustsMaxKmh: mapNumberArray(dy.wind_gusts_10m_max),
-      windDirectionDominantDeg: mapNumberArray(dy.wind_direction_10m_dominant)
+      windGustsMaxKmh: mapNumberArray(dy.wind_gusts_10m_max)
     },
     pressureTrend3h: computePressureTrend3h(cur, hr),
     fetchedAtMs: nowMs
@@ -478,8 +441,7 @@ export async function fetchAirQuality(lat, lon, options = {}) {
   const url =
     `https://air-quality-api.open-meteo.com/v1/air-quality?latitude=${lat}&longitude=${lon}` +
     `&current=${AQ_CURRENT_VARS}` +
-    `&hourly=${AQ_HOURLY_VARS}` +
-    `&timezone=auto&forecast_days=2&domains=auto`;
+    `&timezone=auto&domains=auto`;
 
   const raw = await fetchOpenMeteoJson(url, options);
   if (!raw || typeof raw !== 'object' || !raw.current) {
@@ -487,7 +449,6 @@ export async function fetchAirQuality(lat, lon, options = {}) {
   }
 
   const cur = /** @type {Record<string, unknown>} */ (raw.current);
-  const hr = /** @type {Record<string, unknown>} */ (raw.hourly ?? {});
 
   const usAqi = toFiniteOrNull(cur.us_aqi);
   const subIndices = {
@@ -529,16 +490,7 @@ export async function fetchAirQuality(lat, lon, options = {}) {
       pm10: toFiniteOrNull(cur.pm10),
       ozone: toFiniteOrNull(cur.ozone),
       no2: toFiniteOrNull(cur.nitrogen_dioxide),
-      so2: toFiniteOrNull(cur.sulphur_dioxide),
       co: toFiniteOrNull(cur.carbon_monoxide)
-    },
-    uvIndex: toFiniteOrNull(cur.uv_index),
-    hourly: {
-      time: mapStringArray(hr.time),
-      usAqi: mapNumberArray(hr.us_aqi),
-      pm25: mapNumberArray(hr.pm2_5),
-      ozone: mapNumberArray(hr.ozone),
-      uvIndex: mapNumberArray(hr.uv_index)
     },
     timezone: typeof raw.timezone === 'string' ? raw.timezone : 'UTC',
     utcOffsetSeconds: toFiniteNumber(raw.utc_offset_seconds, 0),
