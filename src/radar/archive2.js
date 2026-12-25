@@ -387,8 +387,8 @@ function parseDecompressedBlock(dec, outRadials, volMeta) {
       }
       mpos = nextPos;
     } else {
-      if (mtype === 5 && volMeta.vcp === 0 && mpos + 32 <= dec.length) {
-        const vcpNum = view.getUint16(mpos + 30, false);
+      if (mtype === 5 && volMeta.vcp === 0 && mpos + 34 <= dec.length) {
+        const vcpNum = view.getUint16(mpos + 32, false);
         if (vcpNum > 0) {
           volMeta.vcp = vcpNum;
         }

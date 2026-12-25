@@ -64,8 +64,11 @@ function buildLegacyMessage(mtype, vcpForMsg5 = 0) {
   view.setUint16(12, 68, false);
   msg[14] = 8;
   msg[15] = mtype;
-  if (mtype === 5 && vcpForMsg5 > 0) {
-    view.setUint16(30, vcpForMsg5, false);
+  if (mtype === 5) {
+    view.setUint16(30, 2, false);
+    if (vcpForMsg5 > 0) {
+      view.setUint16(32, vcpForMsg5, false);
+    }
   }
   return msg;
 }
@@ -723,6 +726,71 @@ describe('src/radar/archive2.js', () => {
     // Clamped to remaining bytes in msg1 (4 gates + 0 or 1 halfword pad = <= 5), NOT consuming msg2!
     expect(resInflated.sweep?.radials[0].moments.REF?.gateCount).toBeLessThanOrEqual(5);
     expect(resInflated.sweep?.gateCount).toBeLessThanOrEqual(5);
+  });
+
+  it('reads Message Type 5 fallback VCP from byte offset 32 and skips truncated frames under 34 bytes', () => {
+    const radialNoVcp = buildMsg31({
+      azNum: 1,
+      azDeg: 45.0,
+      radStatus: 2,
+      elNum: 1,
+      elDeg: 0.5,
+      vcp: 0,
+      moments: [{ tag: 'DREF', wordSize: 8, scale: 2, offset: 66, gates: [110, 120] }]
+    });
+
+    // ICD-compliant Msg 5 in Block 0: Pattern Type 2 at offset 30, Pattern Number (VCP) 215 at offset 32
+    const msg5Block = compressBzip2(buildLegacyMessage(5, 215));
+    const archiveFallback = buildArchive2File(buildVolumeHeader({ icao: 'KTLX' }), [
+      { payload: msg5Block, isLast: false },
+      { payload: radialNoVcp, isLast: true }
+    ]);
+    const resFallback = decodeVolumeSweep(archiveFallback, { product: 'REF' });
+    expect(resFallback.vcp).toBe(215);
+
+    // Truncated Msg 5 frame (32 bytes: includes Pattern Type 2 at offset 30, missing VCP at offset 32)
+    const truncatedMsg5 = buildLegacyMessage(5, 215).subarray(0, 32);
+    const archiveTruncated = buildArchive2File(buildVolumeHeader({ icao: 'KTLX' }), [
+      { payload: truncatedMsg5, isLast: false },
+      { payload: radialNoVcp, isLast: true }
+    ]);
+    const resTruncated = decodeVolumeSweep(archiveTruncated, { product: 'REF' });
+    expect(resTruncated.vcp).toBe(0);
+
+    // Truncated Msg 5 frame (33 bytes: still under 34 bytes) must also be skipped safely
+    const truncatedMsg5_33 = buildLegacyMessage(5, 215).subarray(0, 33);
+    const archiveTruncated33 = buildArchive2File(buildVolumeHeader({ icao: 'KTLX' }), [
+      { payload: truncatedMsg5_33, isLast: false },
+      { payload: radialNoVcp, isLast: true }
+    ]);
+    const resTruncated33 = decodeVolumeSweep(archiveTruncated33, { product: 'REF' });
+    expect(resTruncated33.vcp).toBe(0);
+
+    // Zeroed Msg 5 VCP (Pattern Type 2 at offset 30, VCP 0 at offset 32) leaves vcp at 0
+    const zeroVcpMsg5 = buildLegacyMessage(5, 0);
+    const archiveZeroVcp = buildArchive2File(buildVolumeHeader({ icao: 'KTLX' }), [
+      { payload: zeroVcpMsg5, isLast: false },
+      { payload: radialNoVcp, isLast: true }
+    ]);
+    const resZeroVcp = decodeVolumeSweep(archiveZeroVcp, { product: 'REF' });
+    expect(resZeroVcp.vcp).toBe(0);
+
+    // Valid Msg 31 RVOL VCP is not overwritten by Msg 5
+    const radialWithVcp = buildMsg31({
+      azNum: 1,
+      azDeg: 45.0,
+      radStatus: 2,
+      elNum: 1,
+      elDeg: 0.5,
+      vcp: 35,
+      moments: [{ tag: 'DREF', wordSize: 8, scale: 2, offset: 66, gates: [110, 120] }]
+    });
+    const archiveMsg31Wins = buildArchive2File(buildVolumeHeader({ icao: 'KTLX' }), [
+      { payload: msg5Block, isLast: false },
+      { payload: radialWithVcp, isLast: true }
+    ]);
+    const resMsg31Wins = decodeVolumeSweep(archiveMsg31Wins, { product: 'REF' });
+    expect(resMsg31Wins.vcp).toBe(35);
   });
 });
 
