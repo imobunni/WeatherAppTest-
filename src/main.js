@@ -45,6 +45,7 @@ import {
   savePersistedPrefs,
   serializeHashState
 } from './state/store.js';
+import { createLiveAnnouncer } from './ui/liveAnnouncer.js';
 import { createRadarControls } from './ui/radarControls.js';
 import { createSearchHeader } from './ui/searchHeader.js';
 import { createStatusBannerController } from './ui/statusBanner.js';
@@ -1107,11 +1108,19 @@ export function createApp(options = {}) {
     if (!station) return;
 
     const prevState = store.getState();
+    const stationChanged = prevState.radarSiteId !== station.id;
     store.setState({
       radarSiteId: station.id,
       radarElevationNumber: null,
       recentSiteIds: prependRecentSite(prevState.recentSiteIds, station.id)
     });
+
+    if (stationChanged) {
+      liveAnnouncer.announcePolite(
+        `Radar station changed to ${station.id}, ${station.name}, ${station.state}`,
+        { key: 'radar:station' }
+      );
+    }
 
     const nextState = store.getState();
     syncUrlHash(nextState);
@@ -1167,9 +1176,19 @@ export function createApp(options = {}) {
     persistPrefsFromState(nextState);
   }
 
-  function handleTogglePlay() {
+  /**
+   * Toggle radar loop playback.
+   * @param {boolean} [announce]
+   */
+  function handleTogglePlay(announce = false) {
     if (loopScans.length <= 1) return;
     isPlaying = !isPlaying;
+    if (announce) {
+      liveAnnouncer.announcePolite(isPlaying ? 'Radar loop playing' : 'Radar loop paused', {
+        key: 'radar:playback',
+        force: true
+      });
+    }
     syncRadarControls();
     if (isPlaying) {
       scheduleNextPlaybackTick();
@@ -1277,11 +1296,14 @@ export function createApp(options = {}) {
   }
 
   // --- Mount UI & Map Components ---
+  const liveAnnouncer = createLiveAnnouncer({ document: doc });
+
   const statusBanner = createStatusBannerController(
     {
       bannerHostEl,
       weatherContainerEl: weatherPanelEl,
-      radarStatusHostEl: null
+      radarStatusHostEl: null,
+      announcer: liveAnnouncer
     },
     {
       onRetryWeather: () => {
@@ -1360,7 +1382,7 @@ export function createApp(options = {}) {
     onRetryAirQuality: () => {
       void retryAirQuality();
     }
-  });
+  }, { announcer: liveAnnouncer });
 
   const initialState = store.getState();
   const radarMap = createRadarMap(mapCanvasEl, {
@@ -1385,7 +1407,7 @@ export function createApp(options = {}) {
       store.setState({ radarElevationNumber: elevationNumber });
       rerenderActiveLoopFrame();
     },
-    onTogglePlay: handleTogglePlay,
+    onTogglePlay: () => handleTogglePlay(false),
     onPrevFrame: handlePrevFrame,
     onNextFrame: handleNextFrame,
     onFrameScrub: (frameIndex) => {
@@ -1440,7 +1462,7 @@ export function createApp(options = {}) {
     onToggleFullscreen: () => {
       setFullscreen();
     }
-  });
+  }, { announcer: liveAnnouncer });
 
   // Subscribe UI render loop to store updates
   const unsubscribeStore = store.subscribe((nextState) => {
@@ -1614,7 +1636,7 @@ export function createApp(options = {}) {
         return;
       }
       e.preventDefault();
-      handleTogglePlay();
+      handleTogglePlay(true);
       return;
     }
 
@@ -1754,6 +1776,7 @@ export function createApp(options = {}) {
                 }
               }
             },
+            announcer: liveAnnouncer,
             leaflet: options.leaflet
           });
         }
@@ -1847,6 +1870,7 @@ export function createApp(options = {}) {
     searchHeader.destroy();
     weatherPanel.destroy();
     statusBanner.destroy();
+    liveAnnouncer.destroy();
   }
 
   return {
