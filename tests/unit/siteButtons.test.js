@@ -1,5 +1,10 @@
+import { createRequire } from 'node:module';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createSiteButtonsController } from '../../src/map/siteButtons.js';
+
+const require = createRequire(import.meta.url);
+require('../../vendor/leaflet/leaflet.js');
+const RealLeaflet = /** @type {any} */ (window).L;
 
 function createStationFixture() {
   /** @type {import('../../src/state/types.js').NexradStation[]} */
@@ -440,5 +445,75 @@ describe('src/map/siteButtons.js', () => {
     ctx.controller.closePopover({ restoreFocus: true });
     expect(popover.hidden).toBe(true);
     expect(document.activeElement).toBe(allBtn);
+  });
+
+  it('passes zeroed iconSize and iconAnchor to leaflet.divIcon for .nexrad-site-marker-wrapper', () => {
+    const ctx = setup({ zoom: 7 });
+
+    expect(ctx.mockL.divIcon).toHaveBeenCalled();
+    for (const [opts] of ctx.mockL.divIcon.mock.calls) {
+      expect(opts).toEqual(
+        expect.objectContaining({
+          className: 'nexrad-site-marker-wrapper',
+          iconSize: [0, 0],
+          iconAnchor: [0, 0]
+        })
+      );
+    }
+  });
+
+  it('renders .nexrad-site-marker-wrapper with zero inline margins under vendored Leaflet', () => {
+    const mapContainer = document.createElement('div');
+    Object.defineProperties(mapContainer, {
+      clientWidth: { value: 800, configurable: true },
+      clientHeight: { value: 600, configurable: true }
+    });
+    const overlayHostEl = document.createElement('div');
+    document.body.appendChild(mapContainer);
+    document.body.appendChild(overlayHostEl);
+    domNodes.push(mapContainer, overlayHostEl);
+
+    const realMap = RealLeaflet.map(mapContainer, {
+      center: [35.3331, -97.2778],
+      zoom: 7,
+      zoomControl: false,
+      attributionControl: false
+    });
+
+    try {
+      const controller = createSiteButtonsController({
+        map: realMap,
+        overlayHostEl,
+        stations: createStationFixture().slice(0, 3),
+        onSelectSite: vi.fn(),
+        onSyncWeather: vi.fn(),
+        onToggleAutoSync: vi.fn(),
+        leaflet: RealLeaflet
+      });
+      controllers.push(controller);
+
+      controller.update({
+        activeSiteId: 'KTLX',
+        location: OKC_LOCATION,
+        nearestStations: [],
+        recentSiteIds: ['KTLX'],
+        autoSync: false,
+        units: 'imperial'
+      });
+
+      const wrappers = Array.from(
+        mapContainer.querySelectorAll('.nexrad-site-marker-wrapper')
+      );
+      expect(wrappers.length).toBe(3);
+
+      for (const wrapper of wrappers) {
+        const el = /** @type {HTMLElement} */ (wrapper);
+        expect(el.style.marginLeft).toBe('0px');
+        expect(el.style.marginTop).toBe('0px');
+      }
+    } finally {
+      controllers.pop()?.destroy();
+      realMap.remove();
+    }
   });
 });

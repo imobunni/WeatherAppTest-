@@ -557,8 +557,8 @@ export function createSiteButtonsController(opts) {
           icon: leaflet.divIcon({
             className: 'nexrad-site-marker-wrapper',
             html: btn,
-            iconSize: [48, 22],
-            iconAnchor: [24, 11]
+            iconSize: [0, 0],
+            iconAnchor: [0, 0]
           })
         })
         .addTo(map);
