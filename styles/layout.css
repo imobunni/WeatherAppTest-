@@ -154,14 +154,16 @@
   }
 
   .header-search-group {
-    order: 2;
-    flex: 1 1 100%;
+    flex: 1 1 0%;
     max-width: none;
+    min-width: 0;
   }
 
   .header-actions {
-    order: 1;
-    margin-left: auto;
+    flex: 1 0 100%;
+    width: 100%;
+    margin-left: 0;
+    justify-content: flex-end;
     gap: 6px;
   }
 

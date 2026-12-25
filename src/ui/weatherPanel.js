@@ -386,22 +386,6 @@ export function createWeatherPanel(containerEl, callbacks) {
       },
       el(
         'div',
-        { className: 'hero-primary-row' },
-        createWeatherIcon(wmo.iconKey, { size: 64 }),
-        el('div', { className: 'hero-temp tabular-nums', 'data-testid': 'current-temp' }, formatTemp(cur.temperatureC, units)),
-        el(
-          'div',
-          { className: 'hero-condition-col' },
-          el('div', { className: 'hero-condition-label', 'data-testid': 'current-condition' }, wmo.label),
-          el(
-            'div',
-            { className: 'hero-feels-line tabular-nums' },
-            `Feels like ${formatTemp(cur.apparentTemperatureC, units)} · H: ${formatTemp(heroHi, units)} · L: ${formatTemp(heroLo, units)}`
-          )
-        )
-      ),
-      el(
-        'div',
         { className: 'hero-location-row' },
         el(
           'div',
@@ -425,6 +409,22 @@ export function createWeatherPanel(containerEl, callbacks) {
               onClick: () => callbacks.onToggleFavorite(location)
             },
             createUiIcon(isFav ? 'starFilled' : 'star', { size: 16 })
+          )
+        )
+      ),
+      el(
+        'div',
+        { className: 'hero-primary-row' },
+        createWeatherIcon(wmo.iconKey, { size: 64 }),
+        el('div', { className: 'hero-temp tabular-nums', 'data-testid': 'current-temp' }, formatTemp(cur.temperatureC, units)),
+        el(
+          'div',
+          { className: 'hero-condition-col' },
+          el('div', { className: 'hero-condition-label', 'data-testid': 'current-condition' }, wmo.label),
+          el(
+            'div',
+            { className: 'hero-feels-line tabular-nums' },
+            `Feels like ${formatTemp(cur.apparentTemperatureC, units)} · H: ${formatTemp(heroHi, units)} · L: ${formatTemp(heroLo, units)}`
           )
         )
       ),
@@ -552,20 +552,6 @@ export function createWeatherPanel(containerEl, callbacks) {
       { className: 'section-block hourly-section', 'data-testid': 'hourly-forecast' },
       el(
         'div',
-        { className: 'hourly-chart-wrap', 'aria-hidden': 'true' },
-        svgEl(
-          'svg',
-          {
-            className: 'hourly-sparkline-svg',
-            viewBox: `0 0 ${sparkWidth} ${sparkHeight}`,
-            preserveAspectRatio: 'none'
-          },
-          svgEl('path', { className: 'hourly-sparkline-area', d: areaD }),
-          svgEl('path', { className: 'hourly-sparkline-path', d: lineD })
-        )
-      ),
-      el(
-        'div',
         { className: 'section-header' },
         el('h2', { className: 'section-eyebrow' }, 'Hourly Forecast'),
         el(
@@ -627,6 +613,20 @@ export function createWeatherPanel(containerEl, callbacks) {
             },
             createUiIcon('chevronRight', { size: 15 })
           )
+        )
+      ),
+      el(
+        'div',
+        { className: 'hourly-chart-wrap', 'aria-hidden': 'true' },
+        svgEl(
+          'svg',
+          {
+            className: 'hourly-sparkline-svg',
+            viewBox: `0 0 ${sparkWidth} ${sparkHeight}`,
+            preserveAspectRatio: 'none'
+          },
+          svgEl('path', { className: 'hourly-sparkline-area', d: areaD }),
+          svgEl('path', { className: 'hourly-sparkline-path', d: lineD })
         )
       ),
       stripEl

@@ -157,7 +157,7 @@ test.describe('Tier 1.2 — Current Weather Hero & WMO Codes', () => {
     const { monitor } = await bootMockedApp(page, {
       forecastOverride: { weather_code: 0, is_day: 1 },
     });
-    const heroSvg = page.locator('[data-testid="current-weather-hero"] svg').first();
+    const heroSvg = page.locator('[data-testid="current-weather-hero"] .hero-primary-row svg').first();
     await expect(heroSvg).toBeVisible();
     const dayHtml = await heroSvg.innerHTML();
 
@@ -165,7 +165,7 @@ test.describe('Tier 1.2 — Current Weather Hero & WMO Codes', () => {
     const { monitor: m2 } = await bootMockedApp(page2, {
       forecastOverride: { weather_code: 0, is_day: 0 },
     });
-    const nightSvg = page2.locator('[data-testid="current-weather-hero"] svg').first();
+    const nightSvg = page2.locator('[data-testid="current-weather-hero"] .hero-primary-row svg').first();
     await expect(nightSvg).toBeVisible();
     const nightHtml = await nightSvg.innerHTML();
 
@@ -252,7 +252,7 @@ test.describe('Tier 1.3 — Hourly Forecast (24h/48h, Sparkline & Precip Bars)',
 
   test('T1.3.3 inline SVG temperature sparkline has valid geometry and updates on 48h toggle', async ({ page }) => {
     const { monitor } = await bootMockedApp(page);
-    const svg = page.locator('[data-testid="hourly-forecast"] svg path, [data-testid="hourly-forecast"] svg polyline').first();
+    const svg = page.locator('[data-testid="hourly-forecast"] .hourly-sparkline-svg path, [data-testid="hourly-forecast"] .hourly-sparkline-svg polyline').first();
     await expect(svg).toBeVisible();
 
     const box = await svg.boundingBox();
