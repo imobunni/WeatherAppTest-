@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>ATMOS — Live Weather &amp; NEXRAD Level 2 Radar</title>
+  <meta name="description" content="Live Open-Meteo weather forecasts and real-time NOAA/Unidata AWS NEXRAD Level 2 dual-pol radar.">
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none'%3E%3Ccircle cx='12' cy='12' r='10' fill='%230B1117' stroke='%2338BDF8' stroke-width='2'/%3E%3Ccircle cx='12' cy='12' r='5' stroke='%2338BDF8' stroke-width='1.5' stroke-opacity='0.6'/%3E%3Cpath d='M12 12L18 6' stroke='%2338BDF8' stroke-width='2' stroke-linecap='round'/%3E%3Ccircle cx='12' cy='12' r='1.75' fill='%2338BDF8'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="./vendor/leaflet/leaflet.css">
+  <link rel="stylesheet" href="./styles/tokens.css">
+  <link rel="stylesheet" href="./styles/base.css">
+  <link rel="stylesheet" href="./styles/layout.css">
+  <link rel="stylesheet" href="./styles/weather.css">
+  <link rel="stylesheet" href="./styles/radar.css">
+</head>
+<body>
+  <a class="skip-link" href="#main-content">Skip to main content</a>
+
+  <div id="app-shell" class="app-shell">
+    <header id="app-header" class="top-bar"></header>
+
+    <div id="global-banners" class="global-banners" aria-live="polite"></div>
+
+    <main id="main-content" class="observatory-main">
+      <section class="map-stage" aria-label="Interactive NEXRAD Radar Map">
+        <div id="radar-map-container" class="radar-map-container" data-testid="radar-map-container">
+          <div id="radar-map-canvas" class="radar-map-canvas"></div>
+          <div id="radar-overlay-host" class="radar-overlay-host"></div>
+        </div>
+      </section>
+
+      <aside id="weather-panel" class="weather-column" aria-label="Weather Forecast and Atmospheric Details"></aside>
+    </main>
+  </div>
+
+  <script src="./vendor/leaflet/leaflet.js"></script>
+  <script type="module" src="./src/main.js"></script>
+</body>
+</html>

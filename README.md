@@ -1,108 +1,125 @@
-# WeatherAppTest- — Live Weather & NEXRAD Level 2 Radar
+# ATMOS — Live Weather & NEXRAD Level 2 Radar
 
-> **Live Build Status: ~70%+ Complete (Wave 2 Closing)** — **M1**, **E2E Suite (116 tests)**, **M2**, and **M3** have all passed their verification gates (`105/105` unit tests passing, `npm run typecheck` exit `0`). **M4** is finishing its final mobile CSS overlay polish & verification wave, followed by **M5** (Web Worker + full app wiring + GitHub Pages CI) and **M6** (116-test Playwright E2E pass + Tier 5 hardening + Victory Audit).
->
-> *Note: `README.md` will be updated one final time with complete end-user usage and GitHub Pages deployment instructions once M5/M6 ship.*
+**Live App (GitHub Pages):** https://imobunni.github.io/WeatherAppTest-/
 
----
+A 100% client-side static HTML5, Vanilla CSS, and Native ES Modules web application combining live [Open-Meteo](https://open-meteo.com/) weather & air quality forecasts with real-time NOAA/Unidata AWS **NEXRAD Level 2** dual-polarization radar decoded directly in the browser via a Module Web Worker.
 
-## Project Overview
-
-**WeatherAppTest-** is a 100% client-side static weather and live radar web application built with **HTML5**, **Bespoke Vanilla CSS**, and **Native ES Modules JavaScript**, designed to run directly on **GitHub Pages** (`https://imobunni.github.io/WeatherAppTest-/`) with zero backend server and zero API keys.
-
-- **Weather & Air Quality**: Live **Open-Meteo** Forecast (canonical Metric + 0 ms client conversion), Geocoding, and Air Quality APIs across all 29 WMO codes (`0–99`, incl. `97`).
-- **Live NEXRAD Level 2 Radar**: Browser-native streaming & decoding from AWS **`unidata-nexrad-level2`** (`_V06` volume scans, split-cut El#1/El#2 pairing, 16-bit `ZDR`, pure-ESM `seek-bzip@2.0.0`, 4/3 Earth-radius + inverse Web Mercator `Y` projection).
-- **Interactive Radar Map & Site Switchers**: Vendored **Leaflet `1.9.4`** + **ESRI ArcGIS Online** basemaps, clickable **on-map ICAO `<button>` markers**, and a floating **Quick-Switch Site Strip** + searchable **All 156 US WSR-88D Sites** popover with Bidirectional City ↔ Radar Sync.
+Designed for zero-build hosting on **GitHub Pages** (`https://imobunni.github.io/WeatherAppTest-/`), using vendored Leaflet `1.9.4` + Esri ArcGIS Online basemaps, subpath-safe `./` relative paths for `/WeatherAppTest-/`, zero backend servers, and zero API keys.
 
 ---
 
-## Live Status Overview
+## Features
 
-| Track / Milestone | Scope & Key Artifacts | Verification & Unit/E2E Counts | Status |
-|---|---|---|---|
-| **Step 0 Survey + `PROJECT.md`** | 3/3 empirical surveys (`r2_survey_1..3`), full spec, contracts, `data-testid` matrix, 22 features (`F1–F22`) | 3/3 surveys verified against live endpoints & binary captures | **DONE** |
-| **M1 — Foundation & Open-Meteo Data Layer** | `package.json`, `tsconfig*.json`, `vitest.config.mjs`, `.nojekyll`, `vendor/leaflet/`, `vendor/bzip2/`, `src/state/*`, `src/api/*` | **37/37** unit tests pass (`state`, `openMeteo`, `geocoding`, `wmoCodes`, `bzip2`); `npm run typecheck` exit `0` | **DONE (Iter 2 Gate PASS)** |
-| **E2E Track (F21) — Opaque-Box Playwright Suite** | `TEST_INFRA.md`, `scripts/serve-subpath.mjs`, `playwright.config.mjs`, `tests/e2e/helpers.mjs`, `tests/e2e/tier1..4.spec.mjs`, `TEST_READY.md` | **116 Playwright E2E tests** discovered (`55` T1 + `38` T2 + `16` T3 + `7` T4); `node --check` exit `0` | **DONE (Iter 4 Gate PASS 5/5 unanimous)** |
-| **M2 — NEXRAD Level 2 Engine** | `data/nexrad-stations.json` (**156** US WSR-88D sites), `src/radar/{stations,s3Client,archive2,colorTables,rasterizer}.js` | **27/27** unit tests pass; bit-for-bit match vs Python `bz2` on **6 live AWS `_V06` volumes**; `<=0.29 px` inverse Web Mercator placement; `typecheck` + Worker `tsc` exit `0` | **DONE (Iter 2 Gate PASS 5/5 unanimous)** |
-| **M3 — Interactive Leaflet Radar Map & On-Map Site Switchers** | `src/map/{basemaps,radarMap,siteButtons}.js`, `tests/unit/{radarMap,siteButtons}.test.js` | **21/21** unit tests pass; **27/27** real Leaflet adversarial probes pass; `typecheck` exit `0` | **DONE (Iter 3 Gate PASS 5/5 unanimous)** |
-| **M4 — Bespoke Vanilla CSS Design System & Weather/Radar UI** | `styles/{tokens,base,layout,weather,radar}.css`, `src/ui/{dom,icons,searchHeader,weatherPanel,radarControls,statusBanner}.js` | **20/20** unit tests pass (`domFormatters`, `weatherPanel`, `radarControls`). Iter 3 passed `auditor` CLEAN, `rev1` APPROVE, `chal1` PASS, `chal2` PASS; **Iter 4 worker** actively fixing final `320×568` populated `.weather-column` overlap between `.radar-out-of-coverage-notice` & `.radar-hud-deck`, followed by Iter 4 Verification Wave | **IN PROGRESS (Iter 4 Polish + Verification Wave)** |
-| **M5 — Web Worker Pipeline, App Integration, GitHub Pages CI & Final README** | `src/radar/pipeline.js`, `src/radar/workerBridge.js`, `src/workers/radar.worker.js`, `index.html`, `src/main.js`, `.github/workflows/deploy-pages.yml`, `tests/unit/pipelineIntegration.test.js`, final `README.md` | Pending Wave 3 build, `typecheck`, unit integration tests | **UP NEXT (Wave 3)** |
-| **M6 — Final E2E Pass, Tier 5 Hardening, Release Push & Victory Audit** | Run 116-test Playwright E2E suite (Tiers 1–4) under `/WeatherAppTest-/`, Tier 5 adversarial hardening, clean commit/push to `origin/main`, Victory Audit | `npm run test:e2e` (116/116 pass) + Tier 5 + Victory Audit | **UP NEXT (Wave 4)** |
+### Live Open-Meteo Weather & Air Quality
+- **Current Atmospheric Hero**: Temperature, feels-like, custom day/night SVG weather icons across all 29 WMO weather codes (`0–99`), condition label, and direct jump link to the nearest active WSR-88D radar site.
+- **24h / 48h Interactive Hourly Forecast**: Smooth SVG temperature sparkline, precipitation probability bars, wind speed, and WMO icons.
+- **Expandable 7 / 10-Day Forecast**: Daily high/low range bars, precipitation totals & probability, and expandable detail rows.
+- **8 Atmospheric Instrument Cards**:
+  - Wind speed, gust, & compass direction
+  - Relative humidity & dew-point comfort band
+  - Sea-level barometric pressure & 3-hour pressure trend (`Rising` / `Steady` / `Falling`)
+  - UV Index band
+  - US EPA Air Quality Index (US AQI) with dominant pollutant & 6 sub-indices (`PM2.5`, `PM10`, `O₃`, `NO₂`, `SO₂`, `CO`)
+  - Visibility
+  - Polar-safe Sunrise / Sunset daylight arc (handles 24-hour polar day/night cleanly)
+  - Precipitation probability & total
+- **Saved Cities, Imperial / Metric & Themes**: Debounced Open-Meteo geocoding with `"City ST"` auto-comma retry, browser geolocation, saved cities dropdown with live batch temperatures, instant client-side **Imperial / Metric** unit conversion (0 ms re-render, zero extra requests), **Dark** (*Observatory Slate*) and **Light** (*Daylight Paper*) themes, and shareable `#site=...&lat=...&lon=...` URL hash state.
 
-> **Current Workspace Totals on Disk**: **14/14** unit test files (**105/105** unit tests) + **116** ready Playwright E2E tests across **4** tiers + `npm run typecheck` passing.
+### Real-Time AWS NEXRAD Level 2 Radar (`unidata-nexrad-level2`)
+- **Browser-Side Archive II Streaming & Module Web Worker Decoding**:
+  - Queries `https://unidata-nexrad-level2.s3.amazonaws.com/` via `ListObjectsV2` (filtering out `*_MDM` metadata files and handling UTC midnight rollover).
+  - Performs fast HTTP `Range` fetches (`0..1835007` initial 1.75 MiB + adaptive continuation chunks) and decompresses only needed `BZh9` LDM blocks using a vendored pure-ESM `seek-bzip` decoder inside `src/workers/radar.worker.js`.
+  - Decodes Message Type 31 radials with dynamic 8/16-bit moments (including 16-bit `ZDR`), split-cut elevation tilts (pairing El#1 CS cuts for `REF`/`RHO`/`ZDR` with El#2 CD/WO cuts for `VEL`), and two-tier LRU volume & sweep caching.
+  - Projects polar gates to RGBA canvas overlays using **4/3 effective Earth-radius** refraction (`groundToSlant`) and per-row **inverse Web Mercator** `Y` projection.
+- **Dual On-Map NEXRAD Site-Switcher Overlays (156 US WSR-88D Sites)**:
+  - **Clickable On-Map ICAO Markers**: Interactive `<button>` markers (`L.divIcon`) across all **156 operational US WSR-88D sites** (including `KAMX` Miami, `KIWA` Phoenix, and `KHDC` Hammond/New Orleans).
+  - **Overlaid Quick-Switch Site Strip**: Floating top-left map overlay displaying the nearest site + regional/recent ICAO quick-switch pills and a **searchable All-156-Sites popover** (with live NWS VCP/status badges).
+  - **Bidirectional City ↔ Radar Sync**: Switching cities automatically focuses the nearest radar site; selecting any distant radar site keeps your city weather intact and displays a one-click *Sync weather to {ICAO}* chip (or automatic sync mode).
+- **Radar HUD Controls & 4–6 Scan Animation Loop**:
+  - Product switcher (`REF` Reflectivity, `VEL` Velocity, `RHO` / `CC` Correlation Coefficient, `ZDR` Differential Reflectivity) & elevation tilt selector.
+  - **4–6 scan animation loop** with play/pause, frame scrubber, step controls, and `0.5× / 1× / 2× / 4×` playback speed.
+  - Opacity slider (`20%–100%`), Clear-Air `<5 dBZ` toggle, NWS color legend, 50/100/150 nm geodesic range rings, Esri Dark/Light/Satellite basemaps, 5-minute auto-refresh, and fullscreen map mode.
 
----
-
-## Agent Task Board
-
-### ✅ Done (Do NOT Redo)
-- [x] **Step 0 Multi-Agent Survey (3/3)** & **`PROJECT.md`** synthesis (341 lines, `F1–F22`, shared JSDoc contracts, canonical `data-testid` map)
-- [x] **M1 Scaffold & Vendored Runtime**: `.nojekyll`, `package.json`, `package-lock.json`, `tsconfig.json`, `tsconfig.worker.json`, `vitest.config.mjs`, `vendor/leaflet/` (`1.9.4`), `vendor/bzip2/` (MIT pure-ESM `seek-bzip@2.0.0`)
-- [x] **M1 State & Open-Meteo Layer**: `src/state/{types,store}.js`, `src/api/{openMeteo,geocoding,wmoCodes}.js`, `tests/unit/{state,openMeteo,geocoding,wmoCodes,bzip2}.test.js` (**37/37** pass)
-- [x] **E2E Track (F21)**: `TEST_INFRA.md`, `scripts/serve-subpath.mjs`, `playwright.config.mjs`, `tests/e2e/helpers.mjs`, `tests/e2e/tier{1-features,2-boundaries,3-combinations,4-scenarios}.spec.mjs` (**116** tests), `TEST_READY.md` (**Gate PASS 5/5 unanimous**)
-- [x] **M2 NEXRAD Engine**: `data/nexrad-stations.json` (156 WSR-88D sites), `src/radar/{stations,s3Client,archive2,colorTables,rasterizer}.js`, `tests/unit/{stations,s3Client,archive2,rasterizer}.test.js` (**27/27** pass, 6 live AWS `_V06` volumes bit-exact vs Python `bz2`, **Gate PASS 5/5 unanimous**)
-- [x] **M3 Interactive Map & Site Switchers**: `src/map/{basemaps,radarMap,siteButtons}.js`, `tests/unit/{radarMap,siteButtons}.test.js` (**21/21** pass + **27/27** real Leaflet probes, **Gate PASS 5/5 unanimous**)
-
-### 🔄 In Progress (Wave 2 Closing)
-- [ ] **M4 Vanilla CSS Design System & Weather/Radar UI** (`styles/{tokens,base,layout,weather,radar}.css`, `src/ui/{dom,icons,searchHeader,weatherPanel,radarControls,statusBanner}.js`, **20/20** unit tests passing):
-  - [x] Iter 1–3 implementation + Chromium layout fixes (`auditor` CLEAN, `rev1` APPROVE, `chal1` PASS, `chal2` PASS in Iter 3)
-  - [ ] Iter 4 CSS fix (`m4_r4_iter4_worker`): resolve `.radar-out-of-coverage-notice` vs `.radar-hud-deck` overlap on `320×568` populated `.weather-column`
-  - [ ] Iter 4 Verification Wave & **M4 Gate PASS**
-
-### ⏭️ Up Next (Wave 3 & Wave 4)
-- [ ] **M5 — Web Worker Pipeline & Full App Integration (Wave 3)**:
-  - [ ] `src/radar/pipeline.js` (decode + rasterize + 8-volume/sweep LRU cache)
-  - [ ] `src/workers/radar.worker.js` (Module Web Worker wrapping `pipeline.js` with Transferable `ArrayBuffer`s)
-  - [ ] `src/radar/workerBridge.js` (monotonic `requestId` cancellation + Node/Vitest fallback)
-  - [ ] `tests/unit/pipelineIntegration.test.js`
-  - [ ] `index.html` (semantic HTML5 shell, relative `./` paths, vendored Leaflet CSS/JS, single `<h1>`)
-  - [ ] `src/main.js` (module wiring, URL hash/store sync, keyboard shortcuts `/`, `Space`, arrows, `F`, `U`, `Esc`, 5-min auto-refresh)
-  - [ ] `.github/workflows/deploy-pages.yml` (GitHub Pages workflow excluding `node_modules/`, `tests/`, `.agents/`)
-  - [ ] Finalize `README.md` with complete end-user usage & GitHub Pages setup instructions
-- [ ] **M6 — E2E Verification, Adversarial Hardening & Release (Wave 4)**:
-  - [ ] Phase 1: Run `npm run test:e2e` and pass **116/116** Playwright E2E tests (Tiers 1–4) under `/WeatherAppTest-/`
-  - [ ] Phase 2: White-box **Tier 5** adversarial gap-hunting, edge-case tests & fixes until clean
-  - [ ] Clean git staging check (`.agents/` remains gitignored & untracked), commit & push full app to `origin/main`
-  - [ ] Final independent **Victory Audit** & Sentinel sign-off
+### Keyboard Shortcuts
+| Key | Action |
+|-----|--------|
+| `/` | Focus location search |
+| `Space` | Play / pause radar loop |
+| `←` / `→` | Step previous / next radar frame |
+| `F` | Toggle fullscreen radar map |
+| `U` | Toggle Imperial / Metric units |
+| `Esc` | Close popovers or exit fullscreen |
 
 ---
 
-## Verification Commands
+## Architecture & Project Layout
 
-```bash
-# Static TypeScript check (DOM + WebWorker tsconfigs)
-npm run typecheck
+- **Zero-Build Static Architecture**: Pure HTML5 + Vanilla CSS + Native ES Modules (`<script type="module" src="./src/main.js">`) with zero bundler step, zero backend server, and zero API keys.
+- **Vendored Map & Binary Libraries**: Vendored **Leaflet `1.9.4`** (`./vendor/leaflet/`) paired with **Esri ArcGIS Online** basemaps (`World_Dark_Gray_Base`, `World_Light_Gray_Base`, `World_Imagery`, plus reference label layers) and vendored pure-ESM **`seek-bzip` `2.0.0`** (`./vendor/bzip2/`).
+- **Subpath-Safe `/WeatherAppTest-/` Resolution**: All assets, stylesheets, scripts, JSON data (`./data/nexrad-stations.json`), and the Module Web Worker (`new URL('../workers/radar.worker.js', import.meta.url)`) resolve via relative `./` / `../` paths, while app state lives in `window.location.hash` and `localStorage`.
 
-# Unit & DOM test suite (Vitest — currently 14 files, 105 tests)
-npm test
-
-# Serve repo root strictly at http://127.0.0.1:4173/WeatherAppTest-/
-npm run dev
-
-# List all Playwright E2E tests (116 tests across 4 tiers)
-npx playwright test --list
-
-# Run full Playwright E2E suite (runs in M6 after M5 wires index.html + src/main.js)
-npm run test:e2e
+```text
+WeatherAppTest-/
+├── index.html                        # Static HTML5 shell (subpath-safe ./ paths)
+├── .nojekyll                         # Disables Jekyll processing on GitHub Pages
+├── .github/workflows/deploy-pages.yml# GitHub Actions Pages deploy workflow
+├── data/nexrad-stations.json         # 156 verified operational US WSR-88D sites
+├── styles/                           # Bespoke Vanilla CSS design system
+├── vendor/                           # Vendored Leaflet 1.9.4 & pure-ESM seek-bzip
+├── src/
+│   ├── main.js                       # App bootstrap, data orchestration & shortcuts
+│   ├── state/                        # Reactive store, localStorage prefs & URL hash codec
+│   ├── api/                          # Open-Meteo Forecast, Air Quality, Geocoding & WMO codes
+│   ├── radar/                        # S3 client, Archive II decoder, LUTs, rasterizer, pipeline & worker bridge
+│   ├── workers/radar.worker.js       # Dedicated Module Web Worker
+│   ├── map/                          # Esri basemaps, multi-pane Leaflet map & on-map site switchers
+│   └── ui/                           # Header, weather dashboard, radar HUD & status banners
+├── scripts/serve-subpath.mjs         # Local HTTP server mounted at /WeatherAppTest-/
+└── tests/
+    ├── unit/                         # 15 Vitest unit & integration test files (128 tests)
+    └── e2e/                          # 5 Playwright E2E spec files across Tiers 1–5 (124 tests)
 ```
 
 ---
 
-## Core Guardrails for Resumed Agents
+## Local Development & Testing
 
-1. **Zero-Build GitHub Pages Subpath Compatibility (`/WeatherAppTest-/`)**:
-   - Pure static **HTML5 + Bespoke Vanilla CSS + Native ES Modules JS** (zero build step, zero backend server, zero TailwindCSS).
-   - Use **relative `./` and `../` paths** everywhere (scripts, CSS, `./data/nexrad-stations.json`, Leaflet images, `new Worker(new URL('../workers/radar.worker.js', import.meta.url), { type: 'module' })`), plus `.nojekyll` and `window.location.hash` (`#site=...`) routing.
-2. **Live AWS NEXRAD & Open-Meteo Endpoints**:
-   - **NEXRAD Bucket**: Use `https://unidata-nexrad-level2.s3.amazonaws.com/` (exclude `*_MDM`; **NEVER** deprecated `noaa-nexrad-level2`, which returns `403 Forbidden`). Parse `ListObjectsV2` XML on the **main thread** via `DOMParser` (S3 omits `Access-Control-Expose-Headers` and Workers lack `DOMParser`).
-   - **Open-Meteo**: Use `https://api.open-meteo.com/v1/forecast` in **canonical Metric** + 0 ms client conversion (`geocoding` guards `data.results ?? []` with `"City ST"` → `"City, ST"` auto-comma retry; `air-quality` uses `domains=auto&forecast_days=2`).
-3. **ESRI Basemap Tiles Only**:
-   - Use **ESRI ArcGIS Online** `/tile/{z}/{y}/{x}` (`maxNativeZoom: 16`, `maxZoom: 18`). **NEVER** CartoDB (`"API KEY REQUIRED"` watermark) or OSM.
-4. **Authoritative WSR-88D Station IDs**:
-   - Use real operational WSR-88D IDs from `data/nexrad-stations.json` (**`KAMX`** Miami, **`KIWA`** Phoenix, **`KHDC`** New Orleans/Hammond) — **NEVER** `KMIA`, `KPHX`, or `KLIX`.
-5. **Strict Model-Budget Cap**:
-   - Only **Project Sentinel**, **Project Orchestrator**, and **at most 1 heavy specialist** may use heavy-tier models; **all other subagents** (Milestone/E2E Sub-Orchestrators, workers, reviewers, challengers, auditors, docs) MUST use `Model: "flash"` (or `flash_lite`).
-6. **Git Hygiene & Local Comms Log**:
-   - Maintain chronological orchestrator ↔ worker comms locally at `.agents/teamwork/AGENT_COMMS_LOG.md`.
-   - **NEVER commit `.agents/`** (must stay gitignored and absent from `git status --short`).
-   - **Final Docs Reminder**: Update `README.md` one final time with full end-user usage & GitHub Pages deployment instructions when **M5/M6** complete.
+Install dev/test tooling (only required for local typechecking and running tests; the production site needs no build step):
+
+```bash
+npm install
+```
+
+| Command | Description |
+|---------|-------------|
+| `npm run dev` | Start local static subpath server at `http://127.0.0.1:4173/WeatherAppTest-/` |
+| `npm run typecheck` | Run strict `checkJs` TypeScript checks on both DOM (`tsconfig.json`) and Web Worker (`tsconfig.worker.json`) tsconfigs |
+| `npm test` | Run **128** Vitest unit & integration tests across **15** files |
+| `npm run test:e2e` | Run **124** Playwright E2E tests across Tiers 1–5 against `/WeatherAppTest-/` |
+
+---
+
+## GitHub Pages Deployment Instructions
+
+The app is configured for zero-build hosting at **`https://imobunni.github.io/WeatherAppTest-/`** under either GitHub Pages publishing mode:
+
+### Option A — Deploy via GitHub Actions (`.github/workflows/deploy-pages.yml`)
+1. Open your repository on GitHub and go to **Settings → Pages**.
+2. Under **Build and deployment → Source**, select **GitHub Actions**.
+3. Push to `main` (or manually trigger **Deploy static site to GitHub Pages** in the **Actions** tab).
+4. `.github/workflows/deploy-pages.yml` stages only the static runtime files (`index.html`, `.nojekyll`, `data/`, `src/`, `styles/`, `vendor/`) into `_site/`—excluding `.agents/`, `node_modules/`, `tests/`, `playwright-report/`, `test-results/`, and dev docs—and deploys to **`https://imobunni.github.io/WeatherAppTest-/`** via `actions/deploy-pages@v4`.
+
+### Option B — Direct Branch Deploy (`main` / `(root)`)
+1. Open your repository on GitHub and go to **Settings → Pages**.
+2. Under **Build and deployment → Source**, select **Deploy from a branch**.
+3. Select branch **`main`** and folder **`/ (root)`**, then click **Save**.
+4. GitHub Pages serves `index.html` directly from the repository root (`.nojekyll` disables Jekyll filtering, and all relative `./` paths resolve cleanly at **`https://imobunni.github.io/WeatherAppTest-/`**).
+
+---
+
+## Data Sources & Attribution
+
+- **Weather, Geocoding & Air Quality**: [Open-Meteo](https://open-meteo.com/) (`CC BY 4.0`)
+- **NEXRAD Level 2 Radar Archive**: [NOAA / Unidata NEXRAD on AWS Open Data](https://unidata-nexrad-level2.s3.amazonaws.com/) (`unidata-nexrad-level2`) & [NWS Radar Station Metadata](https://api.weather.gov/radar/stations)
+- **Basemap Tiles**: Esri ArcGIS Online (`World_Dark_Gray_Base`, `World_Light_Gray_Base`, `World_Imagery`, and reference label overlays)
+- **Map & Decompression Libraries (Vendored)**: Leaflet `1.9.4` (`BSD-2-Clause`) & `seek-bzip` `2.0.0` (`MIT`)
