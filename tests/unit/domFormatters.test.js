@@ -168,6 +168,30 @@ describe('src/ui/dom.js & src/ui/icons.js', () => {
       expect(formatted).toMatch(/CST|CDT|GMT-6/);
     });
 
+    it('resolves accurate timezone abbreviations across DST transition windows and handles invalid timezones', () => {
+      const laSpring = formatLocalTime('2026-03-08T09:30', 'America/Los_Angeles', { includeZone: true });
+      expect(laSpring).toMatch(/^9:30 AM (PDT|GMT-7)$/);
+
+      const laFall = formatLocalTime('2026-11-01T08:30', 'America/Los_Angeles', { includeZone: true });
+      expect(laFall).toMatch(/^8:30 AM (PST|GMT-8)$/);
+
+      const nySpring = formatLocalTime('2026-03-08T06:30', 'America/New_York', { includeZone: true });
+      expect(nySpring).toMatch(/^6:30 AM (EDT|GMT-4)$/);
+
+      const sydneyPreDst = formatLocalTime('2026-10-03T16:30', 'Australia/Sydney', { includeZone: true });
+      expect(sydneyPreDst).toMatch(/^4:30 PM (AEST|GMT\+10)$/);
+
+      const invalidTz = formatLocalTime('2026-03-08T09:30', 'Invalid/Timezone', { includeZone: true });
+      expect(invalidTz).toBe('9:30 AM');
+
+      // Ambiguous fall-back and skipped spring-forward hours stay deterministic without altering timeStr
+      const ambiguousFall = formatLocalTime('2026-11-01T01:30', 'America/Los_Angeles', { includeZone: true });
+      expect(ambiguousFall).toMatch(/^1:30 AM (PDT|PST|GMT-[78])$/);
+
+      const skippedSpring = formatLocalTime('2026-03-08T02:30', 'America/Los_Angeles', { includeZone: true });
+      expect(skippedSpring).toMatch(/^2:30 AM (PDT|PST|GMT-[78])$/);
+    });
+
     it('classifies all 6 EPA US AQI bands, UV bands, comfort cues, and stale scans (>20 min)', () => {
       expect(getEpaAqiBand(25).category).toBe('Good');
       expect(getEpaAqiBand(75).category).toBe('Moderate');
