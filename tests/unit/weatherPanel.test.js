@@ -647,6 +647,127 @@ describe('Weather UI Modules (weatherPanel, searchHeader, statusBanner)', () => 
 
       header.destroy();
     });
+
+    it('triggers search when focusing a prefilled input and reuses cached results on subsequent focus', async () => {
+      const host = document.createElement('header');
+      document.body.appendChild(host);
+
+      /** @type {(results: any[]) => void} */
+      let resolveSearch = () => {};
+      const searchLocationsFn = vi.fn(
+        () =>
+          new Promise((resolve) => {
+            resolveSearch = resolve;
+          })
+      );
+
+      const header = createSearchHeader(host, {
+        onSelectLocation: vi.fn(),
+        onRequestGeolocation: vi.fn(),
+        onChangeUnits: vi.fn(),
+        onToggleTheme: vi.fn(),
+        onRemoveFavorite: vi.fn(),
+        searchLocationsFn,
+        fetchBatchWeatherFn: vi.fn(async () => [])
+      });
+
+      header.update(createInitialState({ hash: '' }));
+
+      const input = /** @type {HTMLInputElement} */ (host.querySelector('[data-testid="location-search-input"]'));
+      const listbox = /** @type {HTMLElement} */ (host.querySelector('[data-testid="location-search-results"]'));
+      const clearBtn = /** @type {HTMLButtonElement} */ (host.querySelector('.search-clear-btn'));
+
+      // Prefill input without firing an input event
+      input.value = 'Miami';
+      expect(clearBtn.hidden).toBe(true);
+
+      input.focus();
+
+      expect(clearBtn.hidden).toBe(false);
+      expect(listbox.hidden).toBe(false);
+      expect(listbox.textContent).toContain('Searching locations...');
+      expect(searchLocationsFn).toHaveBeenCalledTimes(1);
+      expect(searchLocationsFn).toHaveBeenCalledWith('Miami', expect.any(AbortSignal));
+
+      // Re-focusing while request is still in-flight does not trigger a duplicate fetch
+      input.blur();
+      input.focus();
+      expect(searchLocationsFn).toHaveBeenCalledTimes(1);
+      expect(listbox.textContent).toContain('Searching locations...');
+
+      // Resolve search and verify results render
+      resolveSearch([
+        { name: 'Miami', admin1: 'Florida', country: 'United States', countryCode: 'US', lat: 25.7617, lon: -80.1918 }
+      ]);
+      await Promise.resolve();
+      await Promise.resolve();
+
+      const options = host.querySelectorAll('[data-testid="location-search-option"]');
+      expect(options).toHaveLength(1);
+      expect(options[0].textContent).toContain('Miami');
+
+      // Closing and re-focusing the same query reuses cached results without duplicate fetches
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      expect(listbox.hidden).toBe(true);
+
+      input.blur();
+      input.focus();
+      expect(listbox.hidden).toBe(false);
+      expect(searchLocationsFn).toHaveBeenCalledTimes(1);
+      expect(host.querySelectorAll('[data-testid="location-search-option"]')).toHaveLength(1);
+
+      header.destroy();
+    });
+
+    it('preserves pending debounce and cached empty states on focus without duplicate fetches', async () => {
+      vi.useFakeTimers();
+      const host = document.createElement('header');
+      document.body.appendChild(host);
+
+      const searchLocationsFn = vi.fn(async () => []);
+
+      const header = createSearchHeader(host, {
+        onSelectLocation: vi.fn(),
+        onRequestGeolocation: vi.fn(),
+        onChangeUnits: vi.fn(),
+        onToggleTheme: vi.fn(),
+        onRemoveFavorite: vi.fn(),
+        searchLocationsFn,
+        fetchBatchWeatherFn: vi.fn(async () => [])
+      });
+
+      header.update(createInitialState({ hash: '' }));
+
+      const input = /** @type {HTMLInputElement} */ (host.querySelector('[data-testid="location-search-input"]'));
+      const listbox = /** @type {HTMLElement} */ (host.querySelector('[data-testid="location-search-results"]'));
+
+      // Start a debounced search, blur before debounce fires, and refocus
+      input.focus();
+      input.value = 'Nowhereville';
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      vi.advanceTimersByTime(100);
+      input.blur();
+      input.focus();
+
+      expect(searchLocationsFn).not.toHaveBeenCalled();
+      expect(listbox.hidden).toBe(false);
+      expect(listbox.textContent).toContain('Searching locations...');
+
+      // Let debounce fire and resolve with empty results
+      vi.advanceTimersByTime(200);
+      await vi.runAllTimersAsync();
+
+      expect(searchLocationsFn).toHaveBeenCalledTimes(1);
+      expect(listbox.textContent).toContain("No locations found for 'Nowhereville'");
+
+      // Re-focusing an unmatched query shows the empty state immediately without re-fetching
+      input.blur();
+      input.focus();
+      expect(searchLocationsFn).toHaveBeenCalledTimes(1);
+      expect(listbox.textContent).toContain("No locations found for 'Nowhereville'");
+
+      header.destroy();
+    });
   });
 
   describe('createStatusBannerController', () => {
