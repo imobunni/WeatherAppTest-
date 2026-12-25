@@ -56,6 +56,7 @@ const MAX_ADAPTIVE_CHUNKS = 10;
 const MAX_SCAN_FETCH_BYTES = 12 * 1024 * 1024;
 const LOOP_SCAN_LIMIT = 6;
 const SCAN_BUFFER_CACHE_MAX = 8;
+const PREFETCH_CONCURRENCY = 3;
 const MAX_RECENT_SITES = 6;
 const MAX_FAVORITES = 25;
 const AUTO_SYNC_DISTANCE_KM = 40;
@@ -672,77 +673,93 @@ export function createApp(options = {}) {
   }
 
   /**
-   * Prefetch remaining loop frames (0..N-2) in background after latest frame paints.
+   * Prefetch remaining loop frames (0..N-2) in background after latest frame paints
+   * using bounded concurrency so S3 Range fetches overlap with Web Worker decoding.
    * @param {number} myLoadToken
    * @param {AbortSignal} signal
    * @param {number} myGen
    */
   async function prefetchRemainingFrames(myLoadToken, signal, myGen) {
+    /** @type {number[]} */
+    const queue = [];
     for (let idx = loopScans.length - 2; idx >= 0; idx--) {
-      if (
-        destroyed ||
-        signal.aborted ||
-        myLoadToken !== activeLoadToken ||
-        myGen !== loopRenderGeneration
-      ) {
-        return;
-      }
-      if (loopResults[idx]) continue;
+      queue.push(idx);
+    }
+    if (queue.length === 0) return;
 
-      const state = store.getState();
-      const mySite = state.radarSiteId;
-      const myProd = state.radarProduct;
-      const myElev = state.radarElevationNumber;
-      const myClearAir = state.clearAir;
-      const station = resolveStation(mySite);
-      const scan = loopScans[idx];
-      if (!scan) continue;
+    let cursor = 0;
+    let stopped = false;
 
-      try {
-        const result = await decodeScanWithContinuation(scan, station, {
-          product: myProd,
-          elevationNumber: myElev,
-          clearAir: myClearAir,
-          signal,
-          supersede: false
-        });
-        if (
-          destroyed ||
-          signal.aborted ||
-          myLoadToken !== activeLoadToken ||
-          myGen !== loopRenderGeneration
-        ) {
-          return;
+    const shouldStop = () =>
+      stopped ||
+      destroyed ||
+      signal.aborted ||
+      myLoadToken !== activeLoadToken ||
+      myGen !== loopRenderGeneration;
+
+    const workerCount = Math.min(PREFETCH_CONCURRENCY, queue.length);
+
+    async function runWorker() {
+      while (!shouldStop() && cursor < queue.length) {
+        const idx = queue[cursor++];
+        if (loopResults[idx]) continue;
+
+        const state = store.getState();
+        const mySite = state.radarSiteId;
+        const myProd = state.radarProduct;
+        const myElev = state.radarElevationNumber;
+        const myClearAir = state.clearAir;
+        const station = resolveStation(mySite);
+        const scan = loopScans[idx];
+        if (!scan) continue;
+
+        try {
+          const result = await decodeScanWithContinuation(scan, station, {
+            product: myProd,
+            elevationNumber: myElev,
+            clearAir: myClearAir,
+            signal,
+            supersede: false
+          });
+          if (shouldStop()) {
+            stopped = true;
+            return;
+          }
+          const latest = store.getState();
+          if (
+            latest.radarSiteId !== mySite ||
+            latest.radarProduct !== myProd ||
+            !doesElevationMatchSnapshot(myElev, latest.radarElevationNumber, result) ||
+            latest.clearAir !== myClearAir
+          ) {
+            stopped = true;
+            return;
+          }
+          loopResults[idx] = result;
+          loopResultMeta[idx] = {
+            gen: myGen,
+            product: myProd,
+            elevationNumber:
+              result.resolvedElevationNumber ?? result.sweep?.elevationNumber ?? myElev,
+            clearAir: myClearAir
+          };
+        } catch (err) {
+          if (
+            isAbortError(err) ||
+            destroyed ||
+            signal.aborted ||
+            myLoadToken !== activeLoadToken ||
+            myGen !== loopRenderGeneration
+          ) {
+            stopped = true;
+            return;
+          }
+          // Non-fatal background prefetch error on older frame; keep going
         }
-        const latest = store.getState();
-        if (
-          latest.radarSiteId !== mySite ||
-          latest.radarProduct !== myProd ||
-          !doesElevationMatchSnapshot(myElev, latest.radarElevationNumber, result) ||
-          latest.clearAir !== myClearAir
-        ) {
-          return;
-        }
-        loopResults[idx] = result;
-        loopResultMeta[idx] = {
-          gen: myGen,
-          product: myProd,
-          elevationNumber:
-            result.resolvedElevationNumber ?? result.sweep?.elevationNumber ?? myElev,
-          clearAir: myClearAir
-        };
-      } catch (err) {
-        if (
-          isAbortError(err) ||
-          signal.aborted ||
-          myLoadToken !== activeLoadToken ||
-          myGen !== loopRenderGeneration
-        ) {
-          return;
-        }
-        // Non-fatal background prefetch error on older frame; keep going
       }
     }
+
+    await Promise.all(Array.from({ length: workerCount }, () => runWorker()));
   }
 
   /**
