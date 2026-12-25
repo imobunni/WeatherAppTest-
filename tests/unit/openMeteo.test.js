@@ -113,6 +113,33 @@ describe('src/api/openMeteo.js', () => {
       expect(calledUrl).not.toContain('precipitation_unit=');
       expect(init).toBeUndefined();
 
+      const parsedUrl = new URL(calledUrl);
+      const currentParams = (parsedUrl.searchParams.get('current') ?? '').split(',').filter(Boolean);
+      const hourlyParams = (parsedUrl.searchParams.get('hourly') ?? '').split(',').filter(Boolean);
+      const dailyParams = (parsedUrl.searchParams.get('daily') ?? '').split(',').filter(Boolean);
+
+      for (const removed of ['rain', 'showers', 'snowfall', 'surface_pressure', 'precipitation_probability']) {
+        expect(currentParams).not.toContain(removed);
+      }
+      for (const removed of [
+        'apparent_temperature',
+        'relative_humidity_2m',
+        'dew_point_2m',
+        'precipitation',
+        'wind_gusts_10m',
+        'visibility',
+        'uv_index',
+        'cloud_cover'
+      ]) {
+        expect(hourlyParams).not.toContain(removed);
+      }
+      expect(hourlyParams).toContain('pressure_msl');
+      expect(dailyParams).not.toContain('wind_direction_10m_dominant');
+
+      expect(currentParams).toHaveLength(14);
+      expect(hourlyParams).toHaveLength(7);
+      expect(dailyParams).toHaveLength(13);
+
       expect(data.current.temperatureC).toBe(14.2);
       expect(data.current.isDay).toBe(true);
       expect(data.pressureTrend3h).toEqual({ deltaHpa: 2.4, direction: 'rising' });
@@ -269,11 +296,26 @@ describe('src/api/openMeteo.js', () => {
       const [url] = fetchMock.mock.calls[0];
       expect(url).toContain('https://air-quality-api.open-meteo.com/v1/air-quality?');
       expect(url).toContain('domains=auto');
-      expect(url).toContain('forecast_days=2');
+      expect(url).toContain('timezone=auto');
+      expect(url).not.toContain('hourly=');
+      expect(url).not.toContain('forecast_days=');
+
+      const aqUrl = new URL(url);
+      const aqCurrentParams = (aqUrl.searchParams.get('current') ?? '').split(',').filter(Boolean);
+      expect(aqUrl.searchParams.get('hourly')).toBeNull();
+      expect(aqUrl.searchParams.get('forecast_days')).toBeNull();
+      expect(aqCurrentParams).not.toContain('sulphur_dioxide');
+      expect(aqCurrentParams).not.toContain('uv_index');
+      expect(aqCurrentParams).toContain('us_aqi_sulphur_dioxide');
+      expect(aqCurrentParams).toHaveLength(12);
 
       expect(aq.usAqi).toBe(68);
       expect(aq.category).toBe('Moderate');
       expect(aq.dominantPollutant).toEqual({ key: 'ozone', label: 'Ozone (O₃)', subIndex: 68 });
+      expect(aq.subIndices.so2).toBe(4);
+      expect('so2' in aq.pollutants).toBe(false);
+      expect('uvIndex' in aq).toBe(false);
+      expect('hourly' in aq).toBe(false);
 
       // Cached at 14m59s, expired at 15m00s
       await fetchAirQuality(35.4676, -97.5164, { fetchImpl: fetchMock, nowMs: 1000 + 14 * 60_000 + 59_000 });
