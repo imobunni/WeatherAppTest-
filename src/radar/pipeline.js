@@ -8,11 +8,11 @@
  *   RadarProduct,
  *   RasterizedSweep
  * } from '../state/types.js'
- * @import { Archive2Header } from './archive2.js'
+ * @import { Archive2Header, Archive2VolumeIndex } from './archive2.js'
  */
 
 import { decompress } from '../../vendor/bzip2/bzip2.esm.js';
-import { decodeVolumeSweep } from './archive2.js';
+import { extractSweepFromIndex, indexArchive2Volume } from './archive2.js';
 import { rasterizeSweep } from './rasterizer.js';
 
 const DEFAULT_MAX_VOLUMES = 8;
@@ -63,6 +63,7 @@ const SPLIT_CUT_ANGLE_TOLERANCE_DEG = 0.151;
  * @property {string} volumeKey
  * @property {Uint8Array} bytes
  * @property {Map<string, Uint8Array>} decompressedBlocks
+ * @property {Archive2VolumeIndex | null} volumeIndex
  *
  * @typedef {Object} RadarPipeline
  * @property {(params: ProcessScanParams) => ProcessScanResult} processScanBytes
@@ -210,7 +211,8 @@ export function createRadarPipeline(options = {}) {
     const volEntry = existingEntry ?? {
       volumeKey,
       bytes: params.bytes,
-      decompressedBlocks: new Map()
+      decompressedBlocks: new Map(),
+      volumeIndex: null
     };
     const isContinuationAppend =
       existingEntry !== undefined && params.bytes.byteLength > existingEntry.bytes.byteLength;
@@ -250,29 +252,42 @@ export function createRadarPipeline(options = {}) {
     }
 
     const activeEntry = volEntry;
+    /** @type {Map<string, Uint8Array>} */
+    const stagedDecompressedBlocks = new Map();
     /**
      * Per-volume memoized BZh9 block decompressor so product/tilt switches and
      * continuation appends never re-decompress previously decoded blocks.
+     * Newly decompressed blocks are staged locally and committed only after
+     * decoding and rasterization succeed.
      * @param {Uint8Array} blockBytes
      * @returns {Uint8Array}
      */
     const cachedDecompressBlock = (blockBytes) => {
       const relOffset = blockBytes.byteOffset - activeBytes.byteOffset;
       const blockCacheKey = `${relOffset}:${blockBytes.byteLength}`;
-      const existing = activeEntry.decompressedBlocks.get(blockCacheKey);
+      const existing =
+        activeEntry.decompressedBlocks.get(blockCacheKey) ??
+        stagedDecompressedBlocks.get(blockCacheKey);
       if (existing) {
         return existing;
       }
       const decompressed = decompressFn(blockBytes);
-      activeEntry.decompressedBlocks.set(blockCacheKey, decompressed);
+      stagedDecompressedBlocks.set(blockCacheKey, decompressed);
       return decompressed;
     };
 
-    let decoded = decodeVolumeSweep(activeBytes, {
+    const nextVolumeIndex =
+      activeEntry.volumeIndex === null || isContinuationAppend
+        ? indexArchive2Volume(activeBytes, {
+            existingIndex: activeEntry.volumeIndex,
+            decompressBlock: cachedDecompressBlock
+          })
+        : activeEntry.volumeIndex;
+
+    let decoded = extractSweepFromIndex(nextVolumeIndex, {
       product,
       targetElevationAngle,
-      elevationNumber,
-      decompressBlock: cachedDecompressBlock
+      elevationNumber
     });
 
     // Fallback if a product-incompatible elevationNumber (e.g. REF-only tilt + VEL product)
@@ -283,22 +298,20 @@ export function createRadarPipeline(options = {}) {
       elevationNumber !== null &&
       decoded.availableProducts.includes(product)
     ) {
-      decoded = decodeVolumeSweep(activeBytes, {
+      decoded = extractSweepFromIndex(nextVolumeIndex, {
         product,
         targetElevationAngle,
-        elevationNumber: null,
-        decompressBlock: cachedDecompressBlock
+        elevationNumber: null
       });
       if (
         decoded.sweep === null &&
         !decoded.needsMoreBytes &&
         targetElevationAngle !== null
       ) {
-        decoded = decodeVolumeSweep(activeBytes, {
+        decoded = extractSweepFromIndex(nextVolumeIndex, {
           product,
           targetElevationAngle: null,
-          elevationNumber: null,
-          decompressBlock: cachedDecompressBlock
+          elevationNumber: null
         });
       }
     }
@@ -366,6 +379,11 @@ export function createRadarPipeline(options = {}) {
       receivedBytes: activeBytes.byteLength,
       cacheHit: false
     };
+
+    for (const [blockCacheKey, decompressed] of stagedDecompressedBlocks) {
+      volEntry.decompressedBlocks.set(blockCacheKey, decompressed);
+    }
+    volEntry.volumeIndex = nextVolumeIndex;
 
     if (isNewVolume) {
       volumeCache.set(volumeKey, volEntry);

@@ -1,9 +1,12 @@
 // @vitest-environment node
 import { execFileSync } from 'node:child_process';
 import { describe, expect, it } from 'vitest';
+import { decompress } from '../../vendor/bzip2/bzip2.esm.js';
 import {
   decodePhysicalGateValue,
   decodeVolumeSweep,
+  extractSweepFromIndex,
+  indexArchive2Volume,
   indexLdmBlocks,
   parseArchive2Header
 } from '../../src/radar/archive2.js';
@@ -723,6 +726,178 @@ describe('src/radar/archive2.js', () => {
     // Clamped to remaining bytes in msg1 (4 gates + 0 or 1 halfword pad = <= 5), NOT consuming msg2!
     expect(resInflated.sweep?.radials[0].moments.REF?.gateCount).toBeLessThanOrEqual(5);
     expect(resInflated.sweep?.gateCount).toBeLessThanOrEqual(5);
+  });
+
+  it('populates only the requested product moment, skips unselected moment allocations, and returns zero-copy 8-bit views', () => {
+    const rad1 = buildMsg31({
+      azNum: 1,
+      azDeg: 12.5,
+      radStatus: 0,
+      elNum: 1,
+      elDeg: 0.5,
+      vcp: 215,
+      moments: [
+        { tag: 'DREF', wordSize: 8, scale: 2, offset: 66, gates: [100, 120, 140] },
+        { tag: 'DRHO', wordSize: 8, scale: 300, offset: -60.5, gates: [220, 230, 240] },
+        { tag: 'DZDR', wordSize: 16, scale: 32, offset: 418, gates: [482, 514, 642] },
+        { tag: 'DPHI', wordSize: 16, scale: 2.8, offset: 2, gates: [500, 600, 700] },
+        { tag: 'DSW ', wordSize: 8, scale: 2, offset: 129, gates: [130, 135, 140] },
+        { tag: 'DCFP', wordSize: 8, scale: 1, offset: 0, gates: [10, 20, 30] }
+      ]
+    });
+    const rad2 = buildMsg31({
+      azNum: 2,
+      azDeg: 180.0,
+      radStatus: 2,
+      elNum: 1,
+      elDeg: 0.5,
+      vcp: 215,
+      moments: [
+        { tag: 'DREF', wordSize: 8, scale: 2, offset: 66, gates: [110, 130, 150] },
+        { tag: 'DRHO', wordSize: 8, scale: 300, offset: -60.5, gates: [225, 235, 245] },
+        { tag: 'DZDR', wordSize: 16, scale: 32, offset: 418, gates: [450, 500, 550] }
+      ]
+    });
+    const el2Rad = buildMsg31({
+      azNum: 1,
+      azDeg: 90.0,
+      radStatus: 4,
+      elNum: 2,
+      elDeg: 0.5,
+      vcp: 215,
+      moments: [
+        { tag: 'DVEL', wordSize: 8, scale: 2, offset: 129, gates: [120, 140, 160] },
+        { tag: 'DZDR', wordSize: 16, scale: 32, offset: 418, gates: [400, 450, 500] }
+      ]
+    });
+
+    const archive = buildArchive2File(buildVolumeHeader({ icao: 'KTLX' }), [
+      { payload: concat([rad1, rad2, el2Rad]), isLast: true }
+    ]);
+
+    const OrigUint16Array = globalThis.Uint16Array;
+    let uint16AllocCount = 0;
+    const TrackedUint16Array = new Proxy(OrigUint16Array, {
+      construct(target, args, newTarget) {
+        uint16AllocCount += 1;
+        return Reflect.construct(target, args, newTarget);
+      }
+    });
+    globalThis.Uint16Array = TrackedUint16Array;
+
+    try {
+      // Requesting 8-bit REF must populate ONLY REF, allocate zero Uint16Arrays, and return zero-copy subarray views
+      const refRes = decodeVolumeSweep(archive, { product: 'REF' });
+      expect(uint16AllocCount).toBe(0);
+      expect(refRes.availableProducts).toEqual(['REF', 'VEL', 'RHO', 'ZDR']);
+      expect(refRes.sweep?.radials).toHaveLength(2);
+      for (const r of refRes.sweep?.radials ?? []) {
+        expect(Object.keys(r.moments)).toEqual(['REF']);
+        expect(r.moments.RHO).toBeUndefined();
+        expect(r.moments.ZDR).toBeUndefined();
+        expect(r.moments['SW ']).toBeUndefined();
+        expect(r.moments.PHI).toBeUndefined();
+        expect(r.moments.CFP).toBeUndefined();
+        // Zero-copy subarray into the uncompressed archive buffer
+        expect(r.moments.REF?.gates.buffer).toBe(archive.buffer);
+      }
+
+      // Requesting 16-bit ZDR allocates Uint16Array ONLY for the 2 selected El#1 radials (not El#2 or PHI)
+      const zdrRes = decodeVolumeSweep(archive, { product: 'ZDR' });
+      expect(uint16AllocCount).toBe(2);
+      expect(zdrRes.sweep?.radials).toHaveLength(2);
+      for (const r of zdrRes.sweep?.radials ?? []) {
+        expect(Object.keys(r.moments)).toEqual(['ZDR']);
+        expect(r.moments.ZDR?.gates).toBeInstanceOf(OrigUint16Array);
+      }
+      expect(Array.from(zdrRes.sweep?.radials[0].moments.ZDR?.gates ?? [])).toEqual([482, 514, 642]);
+    } finally {
+      globalThis.Uint16Array = OrigUint16Array;
+    }
+  });
+
+  it('incrementally indexes multi-block elevations and preserves Block 0 legacy VCP fallback across continuations', () => {
+    // Block 0: Legacy Msg 5 carrying VCP 12 (Msg 31 radials intentionally have vcp=0 to exercise Block 0 fallback)
+    const block0 = compressBzip2(buildLegacyMessage(5, 12));
+
+    // El#1 split across Block 1 (incomplete) and Block 2 (completes El#1 with radStatus=2)
+    const el1Part1 = buildMsg31({
+      azNum: 1,
+      azDeg: 20.0,
+      radStatus: 3,
+      elNum: 1,
+      elDeg: 0.5,
+      vcp: 0,
+      moments: [{ tag: 'DREF', wordSize: 8, scale: 2, offset: 66, gates: [110, 120] }]
+    });
+    const el1Part2 = buildMsg31({
+      azNum: 2,
+      azDeg: 200.0,
+      radStatus: 2,
+      elNum: 1,
+      elDeg: 0.5,
+      vcp: 0,
+      moments: [{ tag: 'DREF', wordSize: 8, scale: 2, offset: 66, gates: [130, 140] }]
+    });
+    const el2Vel = buildMsg31({
+      azNum: 1,
+      azDeg: 90.0,
+      radStatus: 4,
+      elNum: 2,
+      elDeg: 0.5,
+      vcp: 0,
+      moments: [{ tag: 'DVEL', wordSize: 8, scale: 2, offset: 129, gates: [150, 160] }]
+    });
+
+    const b1Payload = compressBzip2(el1Part1);
+    const b2Payload = compressBzip2(concat([el1Part2, el2Vel]));
+
+    const fullArchive = buildArchive2File(buildVolumeHeader({ icao: 'KTLX' }), [
+      { payload: block0, isLast: false },
+      { payload: b1Payload, isLast: false },
+      { payload: b2Payload, isLast: true }
+    ]);
+
+    // Step 1: Truncated after Block 1 (El#1 incomplete; Block 0 fallback fills VCP 12)
+    const prefix1 = fullArchive.subarray(0, 24 + 4 + block0.length + 4 + b1Payload.length + 5);
+    const idx1 = indexArchive2Volume(prefix1);
+    expect(idx1.vcp).toBe(12);
+    expect(idx1.block0Scanned).toBe(true);
+    expect(idx1.nextBlockIndex).toBe(2);
+
+    const sweep1 = extractSweepFromIndex(idx1, { product: 'REF' });
+    expect(sweep1.sweep?.isComplete).toBe(false);
+    expect(sweep1.sweep?.radials).toHaveLength(1);
+    expect(sweep1.needsMoreBytes).toBe(true);
+
+    // Step 2: Continuation with full archive -> scans ONLY Block 2, merges into El#1, pairs El#2, and leaves idx1 immutable
+    let continuationDecompressCalls = 0;
+    const idx2 = indexArchive2Volume(fullArchive, {
+      existingIndex: idx1,
+      decompressBlock: (blockBytes) => {
+        continuationDecompressCalls += 1;
+        return decompress(blockBytes, false);
+      }
+    });
+    expect(continuationDecompressCalls).toBe(1);
+    expect(idx2.vcp).toBe(12);
+    expect(idx2.nextBlockIndex).toBe(3);
+
+    // idx1 was not mutated by extending into idx2
+    expect(extractSweepFromIndex(idx1, { product: 'REF' }).sweep?.radials).toHaveLength(1);
+
+    const refSweep2 = extractSweepFromIndex(idx2, { product: 'REF' });
+    expect(refSweep2.sweep?.isComplete).toBe(true);
+    expect(refSweep2.sweep?.radials).toHaveLength(2);
+    expect(refSweep2.sweep?.radials.map((r) => r.azimuthAngle)).toEqual([20, 200]);
+    expect(refSweep2.needsMoreBytes).toBe(false);
+    expect(refSweep2.availableElevations).toHaveLength(1);
+    expect(refSweep2.availableElevations[0].products).toEqual(['REF', 'VEL']);
+
+    const velSweep2 = extractSweepFromIndex(idx2, { product: 'VEL', elevationNumber: 1 });
+    expect(velSweep2.sweep?.elevationNumber).toBe(2);
+    expect(velSweep2.sweep?.radials).toHaveLength(1);
+    expect(Object.keys(velSweep2.sweep?.radials[0].moments ?? {})).toEqual(['VEL']);
   });
 });
 
