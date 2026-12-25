@@ -557,14 +557,14 @@ export function createApp(options = {}) {
       availableProducts = result.availableProducts;
     }
 
-    const state = store.getState();
+    const prevState = store.getState();
     if (result.sweep) {
-      radarMap.setRadarOverlay(result.sweep, state.radarOpacity);
+      radarMap.setRadarOverlay(result.sweep, prevState.radarOpacity);
       store.setState({
         radarLoading: false,
         radarError: null,
         radarElevationNumber:
-          result.resolvedElevationNumber ?? state.radarElevationNumber
+          result.resolvedElevationNumber ?? prevState.radarElevationNumber
       });
     } else {
       radarMap.clearRadarOverlay();
@@ -573,7 +573,9 @@ export function createApp(options = {}) {
         radarError: null
       });
     }
-    syncRadarControls();
+    if (store.getState() === prevState) {
+      syncRadarControls();
+    }
   }
 
   /**
@@ -587,7 +589,6 @@ export function createApp(options = {}) {
     const myGen = loopRenderGeneration;
     const clampedIdx = Math.max(0, Math.min(loopScans.length - 1, targetIdx));
     activeFrameIndex = clampedIdx;
-    syncRadarControls();
 
     const currentState = store.getState();
     const mySite = currentState.radarSiteId;
@@ -616,6 +617,8 @@ export function createApp(options = {}) {
       });
       return;
     }
+
+    syncRadarControls();
 
     const scan = loopScans[clampedIdx];
     const station = resolveStation(mySite);
@@ -1245,8 +1248,10 @@ export function createApp(options = {}) {
 
   /**
    * Schedule or clear the 5-minute auto-refresh timer.
+   * @param {{ sync?: boolean }} [opts]
    */
-  function scheduleAutoRefresh() {
+  function scheduleAutoRefresh(opts = {}) {
+    const { sync = true } = opts;
     if (autoRefreshTimer !== null) {
       clearTimeout(autoRefreshTimer);
       autoRefreshTimer = null;
@@ -1254,12 +1259,16 @@ export function createApp(options = {}) {
     const state = store.getState();
     if (destroyed || !state.autoRefresh || state.isOffline) {
       autoRefreshNextMs = null;
-      syncRadarControls();
+      if (sync) {
+        syncRadarControls();
+      }
       return;
     }
 
     autoRefreshNextMs = Date.now() + AUTO_REFRESH_INTERVAL_MS;
-    syncRadarControls();
+    if (sync) {
+      syncRadarControls();
+    }
 
     autoRefreshTimer = setTimeout(() => {
       if (destroyed) return;
@@ -1401,7 +1410,6 @@ export function createApp(options = {}) {
       store.setState({ radarOpacity: clamped });
       persistPrefsFromState(store.getState());
       radarMap.setOpacity(clamped);
-      syncRadarControls();
     },
     onToggleClearAir: () => {
       store.setState((s) => ({ clearAir: !s.clearAir }));
@@ -1413,7 +1421,6 @@ export function createApp(options = {}) {
       store.setState({ rangeRings: nextVisible });
       persistPrefsFromState(store.getState());
       radarMap.setRangeRingsVisible(nextVisible, resolveStation(store.getState().radarSiteId));
-      syncRadarControls();
     },
     onBasemapChange: (basemap) => {
       // Validate basemap style through basemaps config
@@ -1421,7 +1428,6 @@ export function createApp(options = {}) {
       store.setState({ basemap });
       persistPrefsFromState(store.getState());
       radarMap.setBasemap(basemap);
-      syncRadarControls();
     },
     onRefresh: () => {
       const current = store.getState();
@@ -1435,7 +1441,7 @@ export function createApp(options = {}) {
     },
     onToggleAutoRefresh: () => {
       store.setState((s) => ({ autoRefresh: !s.autoRefresh }));
-      scheduleAutoRefresh();
+      scheduleAutoRefresh({ sync: false });
     },
     onToggleFullscreen: () => {
       setFullscreen();
@@ -1529,11 +1535,13 @@ export function createApp(options = {}) {
   }
 
   function handleOffline() {
+    const prevState = store.getState();
     store.setState({ isOffline: true });
-    scheduleAutoRefresh();
+    scheduleAutoRefresh({ sync: store.getState() === prevState });
   }
 
   function handleOnline() {
+    const prevState = store.getState();
     store.setState({ isOffline: false });
     const current = store.getState();
     if (current.forecastError) {
@@ -1544,7 +1552,7 @@ export function createApp(options = {}) {
     } else if (current.radarError) {
       void loadRadarSite(current.radarSiteId);
     }
-    scheduleAutoRefresh();
+    scheduleAutoRefresh({ sync: current === prevState });
   }
 
   function handleFullscreenChange() {

@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { getLegendStops } from '../../src/radar/colorTables.js';
 import { createRadarControls, formatVcpLabel } from '../../src/ui/radarControls.js';
 
 function makeCallbacks() {
@@ -272,6 +273,118 @@ describe('src/ui/radarControls.js', () => {
     );
     expect(tiltSelect.options[1]).not.toBe(initialOpt1);
     expect(tiltSelect.options[1].textContent).toBe('2.4°');
+
+    controls.destroy();
+  });
+
+  it('preserves radar-legend and radar-scan-meta DOM nodes across opacity/frame updates and rebuilds when inputs change', () => {
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const controls = createRadarControls(host, makeCallbacks());
+
+    const baseScanTime = 1_766_500_000_000;
+    const baseNow = baseScanTime + 5 * 60_000;
+
+    controls.update(
+      makeRadarState({
+        scanTimeMs: baseScanTime,
+        nowMs: baseNow,
+        opacity: 0.8,
+        frameIndex: 0,
+        clearAir: false,
+        legendStops: getLegendStops('REF', { showClearAir: false, unitSystem: 'imperial' })
+      })
+    );
+
+    const legendEl = /** @type {HTMLElement} */ (host.querySelector('[data-testid="radar-legend"]'));
+    const scanMetaEl = /** @type {HTMLElement} */ (host.querySelector('[data-testid="radar-scan-meta"]'));
+    const initialLegendChild = legendEl.firstElementChild;
+    const initialMetaChild = scanMetaEl.firstElementChild;
+
+    // Opacity, frameIndex, and sub-minute nowMs tick with fresh getLegendStops() object -> zero DOM rebuild
+    controls.update(
+      makeRadarState({
+        scanTimeMs: baseScanTime,
+        nowMs: baseNow + 30_000,
+        opacity: 0.45,
+        frameIndex: 2,
+        clearAir: false,
+        legendStops: getLegendStops('REF', { showClearAir: false, unitSystem: 'imperial' })
+      })
+    );
+    expect(legendEl.firstElementChild).toBe(initialLegendChild);
+    expect(scanMetaEl.firstElementChild).toBe(initialMetaChild);
+
+    // Frame advance changes scanTimeMs -> scanMeta rebuilds, legend stays preserved
+    controls.update(
+      makeRadarState({
+        scanTimeMs: baseScanTime + 5 * 60_000,
+        nowMs: baseNow + 5 * 60_000,
+        frameIndex: 3,
+        legendStops: getLegendStops('REF', { showClearAir: false, unitSystem: 'imperial' })
+      })
+    );
+    expect(legendEl.firstElementChild).toBe(initialLegendChild);
+    expect(scanMetaEl.firstElementChild).not.toBe(initialMetaChild);
+
+    // Minute-level scan age change (crossing >20m stale boundary) rebuilds scanMeta
+    const afterFrameMetaChild = scanMetaEl.firstElementChild;
+    controls.update(
+      makeRadarState({
+        scanTimeMs: baseScanTime + 5 * 60_000,
+        nowMs: baseScanTime + 26 * 60_000,
+        frameIndex: 3,
+        legendStops: getLegendStops('REF', { showClearAir: false, unitSystem: 'imperial' })
+      })
+    );
+    expect(scanMetaEl.firstElementChild).not.toBe(afterFrameMetaChild);
+    expect(scanMetaEl.querySelector('.radar-stale-badge')?.textContent).toBe('Stale scan (21m ago)');
+
+    // Loading state toggle rebuilds scanMeta
+    const afterStaleMetaChild = scanMetaEl.firstElementChild;
+    controls.update(
+      makeRadarState({
+        scanTimeMs: baseScanTime + 5 * 60_000,
+        nowMs: baseScanTime + 26 * 60_000,
+        loading: true,
+        legendStops: getLegendStops('REF', { showClearAir: false, unitSystem: 'imperial' })
+      })
+    );
+    expect(scanMetaEl.firstElementChild).not.toBe(afterStaleMetaChild);
+    expect(scanMetaEl.querySelector('.radar-decoding-indicator')).not.toBeNull();
+
+    // Clear-air toggle changes REF stops -> legend rebuilds
+    controls.update(
+      makeRadarState({
+        scanTimeMs: baseScanTime + 5 * 60_000,
+        nowMs: baseScanTime + 26 * 60_000,
+        loading: true,
+        clearAir: true,
+        legendStops: getLegendStops('REF', { showClearAir: true, unitSystem: 'imperial' })
+      })
+    );
+    expect(legendEl.firstElementChild).not.toBe(initialLegendChild);
+
+    // Product change to VEL (imperial -> metric) rebuilds legend each time
+    const afterClearAirLegendChild = legendEl.firstElementChild;
+    controls.update(
+      makeRadarState({
+        product: 'VEL',
+        legendStops: getLegendStops('VEL', { unitSystem: 'imperial' })
+      })
+    );
+    const velImperialLegendChild = legendEl.firstElementChild;
+    expect(velImperialLegendChild).not.toBe(afterClearAirLegendChild);
+    expect(legendEl.textContent).toContain('kt');
+
+    controls.update(
+      makeRadarState({
+        product: 'VEL',
+        legendStops: getLegendStops('VEL', { unitSystem: 'metric' })
+      })
+    );
+    expect(legendEl.firstElementChild).not.toBe(velImperialLegendChild);
+    expect(legendEl.textContent).toContain('m/s');
 
     controls.destroy();
   });
