@@ -503,6 +503,203 @@ describe('Weather UI Modules (weatherPanel, searchHeader, statusBanner)', () => 
 
       panel.destroy();
     });
+
+    it('preserves keyboard focus and node identity on 24h/48h and daily accordion toggles and clamps scrollLeft', () => {
+      const host = document.createElement('div');
+      document.body.appendChild(host);
+      const panel = createWeatherPanel(host, {
+        onToggleFavorite: vi.fn(),
+        onFocusRadarSite: vi.fn()
+      });
+
+      const state = createInitialState({ hash: '' });
+      state.forecast = makeForecastFixture();
+      state.airQuality = makeAirQualityFixture();
+      panel.update(state);
+
+      const heroBefore = host.querySelector('[data-testid="current-weather-hero"]');
+      const btn24 = /** @type {HTMLButtonElement} */ (host.querySelector('[data-testid="hourly-range-24h"]'));
+      const btn48 = /** @type {HTMLButtonElement} */ (host.querySelector('[data-testid="hourly-range-48h"]'));
+      const stripEl = /** @type {HTMLElement} */ (host.querySelector('.hourly-strip'));
+
+      // Focus and activate 48h toggle in place
+      btn48.focus();
+      expect(document.activeElement).toBe(btn48);
+      btn48.click();
+      expect(document.activeElement).toBe(btn48);
+      expect(host.querySelector('[data-testid="hourly-range-48h"]')).toBe(btn48);
+      expect(host.querySelector('[data-testid="current-weather-hero"]')).toBe(heroBefore);
+      expect(btn48.getAttribute('aria-pressed')).toBe('true');
+      expect(btn24.getAttribute('aria-pressed')).toBe('false');
+      expect(host.querySelectorAll('.hourly-slot')).toHaveLength(48);
+
+      // Simulate horizontal scroll in 48h view, then switch back to 24h
+      stripEl.scrollLeft = 600;
+      btn24.focus();
+      expect(document.activeElement).toBe(btn24);
+      btn24.click();
+      expect(document.activeElement).toBe(btn24);
+      expect(host.querySelector('[data-testid="hourly-range-24h"]')).toBe(btn24);
+      expect(btn24.getAttribute('aria-pressed')).toBe('true');
+      expect(btn48.getAttribute('aria-pressed')).toBe('false');
+      expect(host.querySelectorAll('.hourly-slot')).toHaveLength(24);
+      expect(stripEl.scrollLeft).toBe(0);
+
+      // Focus and toggle daily accordion row in place (expand and collapse)
+      const row2Trigger = /** @type {HTMLButtonElement} */ (
+        host.querySelectorAll('[data-testid="daily-forecast-row"]')[1].querySelector('.daily-row-trigger')
+      );
+      const row2Details = /** @type {HTMLElement} */ (
+        host.querySelectorAll('[data-testid="daily-forecast-row"]')[1].querySelector('.daily-row-details')
+      );
+      row2Trigger.focus();
+      expect(document.activeElement).toBe(row2Trigger);
+      row2Trigger.click();
+      expect(document.activeElement).toBe(row2Trigger);
+      expect(host.querySelector('[data-testid="current-weather-hero"]')).toBe(heroBefore);
+      expect(row2Trigger.getAttribute('aria-expanded')).toBe('true');
+      expect(row2Details.hidden).toBe(false);
+
+      row2Trigger.click();
+      expect(document.activeElement).toBe(row2Trigger);
+      expect(row2Trigger.getAttribute('aria-expanded')).toBe('false');
+      expect(row2Details.hidden).toBe(true);
+
+      panel.destroy();
+    });
+
+    it('links daily triggers to details via aria-controls, sanitizes/falls back IDs, and exposes labeled daily and hourly text', () => {
+      const host = document.createElement('div');
+      document.body.appendChild(host);
+      const panel = createWeatherPanel(host, {
+        onToggleFavorite: vi.fn(),
+        onFocusRadarSite: vi.fn()
+      });
+
+      const state = createInitialState({ hash: '' });
+      const forecast = makeForecastFixture();
+      // Test missing date string fallback and sanitization
+      forecast.daily.time[5] = '2026/12/28 special';
+      forecast.daily.time[6] = '';
+      state.forecast = forecast;
+      state.airQuality = makeAirQualityFixture();
+      panel.update(state);
+
+      // Hourly strip focusability & visible wind + sr-only condition without title attribute
+      const stripEl = /** @type {HTMLElement} */ (host.querySelector('.hourly-strip'));
+      expect(stripEl.getAttribute('tabindex')).toBe('0');
+
+      const winKeySpy = vi.fn();
+      window.addEventListener('keydown', winKeySpy);
+      const rightEvt = new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true });
+      const leftEvt = new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true, cancelable: true });
+      stripEl.dispatchEvent(rightEvt);
+      stripEl.dispatchEvent(leftEvt);
+      window.removeEventListener('keydown', winKeySpy);
+      expect(winKeySpy).not.toHaveBeenCalled();
+      expect(rightEvt.defaultPrevented).toBe(false);
+      expect(leftEvt.defaultPrevented).toBe(false);
+      const slots = Array.from(stripEl.querySelectorAll('.hourly-slot'));
+      expect(slots).toHaveLength(24);
+      for (const slot of slots) {
+        expect(slot.hasAttribute('title')).toBe(false);
+        const windEl = slot.querySelector('.hourly-wind');
+        expect(windEl).not.toBeNull();
+        expect(windEl?.textContent).toContain('12 mph S');
+        expect(slot.querySelector('.sr-only')?.textContent?.trim().length).toBeGreaterThan(0);
+      }
+
+      // Daily rows: aria-controls -> matching .daily-row-details id, plus labeled text
+      const dailyRows = Array.from(host.querySelectorAll('[data-testid="daily-forecast-row"]'));
+      expect(dailyRows).toHaveLength(7);
+
+      const seenIds = new Set();
+      for (const row of dailyRows) {
+        const trigger = /** @type {HTMLButtonElement} */ (row.querySelector('.daily-row-trigger'));
+        const details = /** @type {HTMLElement} */ (row.querySelector('.daily-row-details'));
+        const controlsId = trigger.getAttribute('aria-controls');
+        expect(controlsId).toBeTruthy();
+        expect(details.id).toBe(controlsId);
+        expect(host.querySelector(`#${controlsId}`)).toBe(details);
+        expect(seenIds.has(controlsId)).toBe(false);
+        seenIds.add(controlsId);
+
+        expect(trigger.textContent).toContain('Low ');
+        expect(trigger.textContent).toContain('High ');
+      }
+
+      expect(dailyRows[0].querySelector('.daily-row-details')?.id).toBe('daily-details-2026-12-23');
+      expect(dailyRows[5].querySelector('.daily-row-details')?.id).toBe('daily-details-2026-12-28-special');
+      expect(dailyRows[6].querySelector('.daily-row-details')?.id).toBe('daily-details-6');
+
+      // Row 1 has 80% precip chance -> labeled precipitation text + condition label
+      const row1TriggerText = dailyRows[1].querySelector('.daily-row-trigger')?.textContent ?? '';
+      expect(row1TriggerText).toContain('Precipitation 80%');
+      expect(row1TriggerText).toContain('Moderate rain');
+      expect(row1TriggerText).toContain('Low ');
+      expect(row1TriggerText).toContain('High ');
+
+      panel.destroy();
+    });
+
+    it('restores keyboard focus deterministically across external full re-renders and guards missing targets', () => {
+      const host = document.createElement('div');
+      document.body.appendChild(host);
+      const panel = createWeatherPanel(host, {
+        onToggleFavorite: vi.fn(),
+        onFocusRadarSite: vi.fn()
+      });
+
+      const baseStation = {
+        station: {
+          id: 'KTLX',
+          name: 'Oklahoma City',
+          state: 'OK',
+          county: 'Oklahoma',
+          lat: 35.3331,
+          lon: -97.2778,
+          elevM: 370,
+          type: /** @type {const} */ ('WSR-88D'),
+          region: /** @type {const} */ ('CONUS')
+        },
+        distanceKm: 26.2,
+        bearingDeg: 125,
+        cardinal: 'SE'
+      };
+
+      let state = {
+        ...createInitialState({ hash: '' }),
+        forecast: makeForecastFixture(),
+        airQuality: makeAirQualityFixture(),
+        nearestStation: baseStation
+      };
+      panel.update(state);
+
+      // Focus a daily row trigger and trigger an external full re-render (units change)
+      const row1Trigger = /** @type {HTMLButtonElement} */ (
+        host.querySelectorAll('[data-testid="daily-forecast-row"]')[1].querySelector('.daily-row-trigger')
+      );
+      row1Trigger.focus();
+      expect(document.activeElement).toBe(row1Trigger);
+
+      state = { ...state, units: 'metric' };
+      panel.update(state);
+
+      const rebuiltRow1Trigger = host.querySelectorAll('[data-testid="daily-forecast-row"]')[1].querySelector('.daily-row-trigger');
+      expect(rebuiltRow1Trigger).not.toBe(row1Trigger);
+      expect(document.activeElement).toBe(rebuiltRow1Trigger);
+
+      // Focus nearest-radar-link, then remove nearestStation -> should not throw
+      const radarBtn = /** @type {HTMLButtonElement} */ (host.querySelector('[data-testid="nearest-radar-link"]'));
+      radarBtn.focus();
+      expect(document.activeElement).toBe(radarBtn);
+
+      state = { ...state, nearestStation: null };
+      expect(() => panel.update(state)).not.toThrow();
+      expect(host.querySelector('[data-testid="nearest-radar-link"]')).toBeNull();
+
+      panel.destroy();
+    });
   });
 
   describe('createSearchHeader', () => {

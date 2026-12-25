@@ -569,14 +569,20 @@
 
 .hourly-strip {
   display: flex;
-  gap: 2px;
+  gap: 4px;
   overflow-x: auto;
   scroll-snap-type: x proximity;
   padding-bottom: 6px;
 }
 
+.hourly-strip:focus-visible {
+  outline: 2px solid var(--accent-sky);
+  outline-offset: -2px;
+  border-radius: var(--radius-sm);
+}
+
 .hourly-slot {
-  flex: 0 0 58px;
+  flex: 0 0 68px;
   scroll-snap-align: start;
   display: flex;
   flex-direction: column;
@@ -636,6 +642,13 @@
   color: var(--text-primary);
 }
 
+.hourly-wind {
+  font-size: 0.6875rem;
+  line-height: 1.1;
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+
 /* --- Daily Forecast --- */
 .daily-list {
   display: flex;
@@ -648,6 +661,7 @@
 }
 
 .daily-row-trigger {
+  position: relative;
   display: grid;
   grid-template-columns: 56px 24px 36px 38px minmax(64px, 1fr) 38px 16px;
   align-items: center;

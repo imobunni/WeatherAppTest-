@@ -290,6 +290,109 @@ function snapshotsEqual(a, b, { ignoreForecastLoading = false } = {}) {
 }
 
 /**
+ * Build a deterministic, valid DOM id for a daily forecast details panel.
+ * Sanitizes date strings and falls back to row index if missing.
+ * @param {string | undefined} dateStr
+ * @param {number} index
+ * @returns {string}
+ */
+function buildDailyDetailsId(dateStr, index) {
+  const sanitized =
+    typeof dateStr === 'string'
+      ? dateStr
+          .trim()
+          .replace(/[^A-Za-z0-9_-]+/g, '-')
+          .replace(/^-+|-+$/g, '')
+      : '';
+  return `daily-details-${sanitized || String(index)}`;
+}
+
+/**
+ * Capture a stable focus key for the currently focused element inside containerEl
+ * so external full re-renders can restore keyboard focus deterministically.
+ * @param {HTMLElement} containerEl
+ * @returns {string | null}
+ */
+function captureFocusKey(containerEl) {
+  const active = document.activeElement;
+  if (!(active instanceof HTMLElement) || !containerEl.contains(active)) {
+    return null;
+  }
+  const testId = active.getAttribute('data-testid');
+  if (testId) return `testid:${testId}`;
+
+  if (active.classList.contains('daily-row-trigger')) {
+    const controlsId = active.getAttribute('aria-controls');
+    if (controlsId) return `daily:${controlsId}`;
+  }
+
+  if (active.classList.contains('hourly-strip')) {
+    return 'hourly-strip';
+  }
+
+  if (active.classList.contains('scroll-nav-btn')) {
+    const label = active.getAttribute('aria-label');
+    if (label) return `scroll-nav:${label}`;
+  }
+
+  if (active.classList.contains('aqi-retry-btn')) {
+    return 'aqi-retry';
+  }
+
+  if (active.tagName === 'A') {
+    const href = active.getAttribute('href');
+    if (href) return `link:${href}`;
+  }
+
+  return null;
+}
+
+/**
+ * Restore focus to the element matching focusKey inside containerEl, if it still exists.
+ * @param {HTMLElement} containerEl
+ * @param {string | null} focusKey
+ */
+function restoreFocusByKey(containerEl, focusKey) {
+  if (!focusKey) return;
+  /** @type {HTMLElement | null} */
+  let target = null;
+
+  if (focusKey.startsWith('testid:')) {
+    const testId = focusKey.slice('testid:'.length);
+    target = /** @type {HTMLElement | null} */ (
+      Array.from(containerEl.querySelectorAll('[data-testid]')).find((n) => n.getAttribute('data-testid') === testId) ??
+        null
+    );
+  } else if (focusKey.startsWith('daily:')) {
+    const controlsId = focusKey.slice('daily:'.length);
+    target = /** @type {HTMLElement | null} */ (
+      Array.from(containerEl.querySelectorAll('.daily-row-trigger')).find(
+        (n) => n.getAttribute('aria-controls') === controlsId
+      ) ?? null
+    );
+  } else if (focusKey === 'hourly-strip') {
+    target = /** @type {HTMLElement | null} */ (containerEl.querySelector('.hourly-strip'));
+  } else if (focusKey.startsWith('scroll-nav:')) {
+    const label = focusKey.slice('scroll-nav:'.length);
+    target = /** @type {HTMLElement | null} */ (
+      Array.from(containerEl.querySelectorAll('.scroll-nav-btn')).find((n) => n.getAttribute('aria-label') === label) ??
+        null
+    );
+  } else if (focusKey === 'aqi-retry') {
+    target = /** @type {HTMLElement | null} */ (containerEl.querySelector('.aqi-retry-btn'));
+  } else if (focusKey.startsWith('link:')) {
+    const href = focusKey.slice('link:'.length);
+    target = /** @type {HTMLElement | null} */ (
+      Array.from(containerEl.querySelectorAll('a[href]')).find((n) => n.getAttribute('href') === href) ?? null
+    );
+  }
+
+  if (target && typeof target.focus === 'function') {
+    target.focus({ preventScroll: true });
+  }
+}
+
+/**
  * Mount the editorial weather briefing column (Hero, Hourly, 7/10-Day, 8 Atmospheric Tiles, Footer).
  * @param {HTMLElement} containerEl
  * @param {WeatherPanelCallbacks} callbacks
@@ -315,6 +418,7 @@ export function createWeatherPanel(containerEl, callbacks) {
     lastState = state;
     lastSnapshot = takeWeatherPanelSnapshot(state);
     const { location, units, forecast, airQuality, airQualityError, favorites, nearestStation } = state;
+    const focusKey = captureFocusKey(containerEl);
 
     if (!forecast) {
       if (state.forecastLoading && !state.forecastError) {
@@ -362,6 +466,7 @@ export function createWeatherPanel(containerEl, callbacks) {
           createAttributionFooter()
         )
       );
+      restoreFocusByKey(containerEl, focusKey);
       return;
     }
 
@@ -466,6 +571,7 @@ export function createWeatherPanel(containerEl, callbacks) {
         createAttributionFooter()
       )
     );
+    restoreFocusByKey(containerEl, focusKey);
   }
 
   /**
@@ -482,62 +588,154 @@ export function createWeatherPanel(containerEl, callbacks) {
       startIdx = found >= 0 ? found : 0;
     }
 
-    const endIdx = Math.min(hourly.time.length, startIdx + hourlyRange);
-    const sliceLen = Math.max(0, endIdx - startIdx);
-    const tempsSlice = hourly.temperatureC.slice(startIdx, endIdx);
-
-    const sparkWidth = Math.max(240, sliceLen * 18);
     const sparkHeight = 56;
-    const { lineD, areaD } = buildSparklinePaths(tempsSlice, sparkWidth, sparkHeight);
+    const sparkAreaPath = svgEl('path', { className: 'hourly-sparkline-area', d: '' });
+    const sparkLinePath = svgEl('path', { className: 'hourly-sparkline-path', d: '' });
+    const sparkSvg = svgEl(
+      'svg',
+      {
+        className: 'hourly-sparkline-svg',
+        viewBox: `0 0 240 ${sparkHeight}`,
+        preserveAspectRatio: 'none'
+      },
+      sparkAreaPath,
+      sparkLinePath
+    );
 
-    const stripEl = el('div', { className: 'hourly-strip', role: 'list', 'aria-label': 'Hourly forecast timeline' });
+    const stripEl = el('div', {
+      className: 'hourly-strip',
+      role: 'list',
+      tabindex: '0',
+      'aria-label': 'Hourly forecast timeline',
+      onKeydown: (/** @type {KeyboardEvent} */ e) => {
+        if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+          e.stopPropagation();
+        }
+      }
+    });
 
-    for (let offset = 0; offset < sliceLen; offset++) {
-      const idx = startIdx + offset;
-      const isoTime = hourly.time[idx];
-      const tempC = hourly.temperatureC[idx];
-      const code = hourly.weatherCode[idx] ?? -1;
-      const isDay = hourly.isDay[idx] ?? true;
-      const prob = hourly.precipitationProbability[idx];
-      const windKmh = hourly.windSpeedKmh[idx];
-      const windDir = hourly.windDirectionDeg[idx];
-      const slotWmo = getWmoInfo(code, isDay);
+    const btn24 = el(
+      'button',
+      {
+        type: 'button',
+        className: 'segmented-btn',
+        'data-testid': 'hourly-range-24h',
+        'aria-pressed': hourlyRange === 24 ? 'true' : 'false',
+        onClick: () => {
+          if (hourlyRange !== 24) {
+            hourlyRange = 24;
+            syncHourlyContent(true);
+          }
+        }
+      },
+      '24h'
+    );
 
-      const showPrecip = typeof prob === 'number' && Number.isFinite(prob) && prob >= 10;
-      const precipPct = showPrecip ? Math.min(100, Math.max(10, Math.round(prob))) : 0;
+    const btn48 = el(
+      'button',
+      {
+        type: 'button',
+        className: 'segmented-btn',
+        'data-testid': 'hourly-range-48h',
+        'aria-pressed': hourlyRange === 48 ? 'true' : 'false',
+        onClick: () => {
+          if (hourlyRange !== 48) {
+            hourlyRange = 48;
+            syncHourlyContent(true);
+          }
+        }
+      },
+      '48h'
+    );
 
-      const windTitle = `Wind ${formatWind(windKmh, units)} ${degreesToCardinal16(windDir)}`;
+    /**
+     * Populate or update the hourly strip items, sparkline paths, and range button states in place
+     * so keyboard focus stays on the activated range toggle button.
+     * @param {boolean} clampScroll
+     */
+    function syncHourlyContent(clampScroll) {
+      const endIdx = Math.min(hourly.time.length, startIdx + hourlyRange);
+      const sliceLen = Math.max(0, endIdx - startIdx);
+      const tempsSlice = hourly.temperatureC.slice(startIdx, endIdx);
 
-      stripEl.appendChild(
-        el(
-          'div',
-          {
-            className: offset === 0 ? 'hourly-slot is-now' : 'hourly-slot',
-            role: 'listitem',
-            'data-hour': isoTime,
-            title: windTitle,
-            'aria-label': `${offset === 0 ? 'Now' : formatWallHour(isoTime)}, ${slotWmo.label}, ${formatTemp(tempC, units)}, ${windTitle}`
-          },
-          el('span', { className: 'hourly-time' }, offset === 0 ? 'Now' : formatWallHour(isoTime)),
-          createWeatherIcon(slotWmo.iconKey, { size: 20 }),
+      const sparkWidth = Math.max(240, sliceLen * 18);
+      const { lineD, areaD } = buildSparklinePaths(tempsSlice, sparkWidth, sparkHeight);
+      sparkSvg.setAttribute('viewBox', `0 0 ${sparkWidth} ${sparkHeight}`);
+      sparkAreaPath.setAttribute('d', areaD);
+      sparkLinePath.setAttribute('d', lineD);
+
+      clear(stripEl);
+      for (let offset = 0; offset < sliceLen; offset++) {
+        const idx = startIdx + offset;
+        const isoTime = hourly.time[idx];
+        const tempC = hourly.temperatureC[idx];
+        const code = hourly.weatherCode[idx] ?? -1;
+        const isDay = hourly.isDay[idx] ?? true;
+        const prob = hourly.precipitationProbability[idx];
+        const windKmh = hourly.windSpeedKmh[idx];
+        const windDir = hourly.windDirectionDeg[idx];
+        const slotWmo = getWmoInfo(code, isDay);
+
+        const showPrecip = typeof prob === 'number' && Number.isFinite(prob) && prob >= 10;
+        const precipPct = showPrecip ? Math.min(100, Math.max(10, Math.round(prob))) : 0;
+
+        const windSpeedText = formatWind(windKmh, units);
+        const windCardinal = degreesToCardinal16(windDir);
+        const windCompact = windCardinal !== '—' ? `${windSpeedText} ${windCardinal}` : windSpeedText;
+
+        stripEl.appendChild(
           el(
             'div',
-            { className: 'hourly-precip-slot' },
-            showPrecip
-              ? [
-                  el(
-                    'div',
-                    { className: 'hourly-precip-bar-track', 'aria-hidden': 'true' },
-                    el('div', { className: 'hourly-precip-bar-fill', style: { height: `${precipPct}%` } })
-                  ),
-                  el('span', { className: 'hourly-precip-label' }, `${Math.round(prob)}%`)
-                ]
-              : null
-          ),
-          el('span', { className: 'hourly-temp tabular-nums' }, formatTemp(tempC, units))
-        )
-      );
+            {
+              className: offset === 0 ? 'hourly-slot is-now' : 'hourly-slot',
+              role: 'listitem',
+              'data-hour': isoTime
+            },
+            el('span', { className: 'hourly-time' }, offset === 0 ? 'Now' : formatWallHour(isoTime)),
+            createWeatherIcon(slotWmo.iconKey, { size: 20 }),
+            el('span', { className: 'sr-only' }, ` ${slotWmo.label}`),
+            el(
+              'div',
+              { className: 'hourly-precip-slot' },
+              showPrecip
+                ? [
+                    el(
+                      'div',
+                      { className: 'hourly-precip-bar-track', 'aria-hidden': 'true' },
+                      el('div', { className: 'hourly-precip-bar-fill', style: { height: `${precipPct}%` } })
+                    ),
+                    el(
+                      'span',
+                      { className: 'hourly-precip-label' },
+                      el('span', { className: 'sr-only' }, 'Precipitation '),
+                      `${Math.round(prob)}%`
+                    )
+                  ]
+                : null
+            ),
+            el('span', { className: 'hourly-temp tabular-nums' }, formatTemp(tempC, units)),
+            el(
+              'span',
+              { className: 'hourly-wind tabular-nums' },
+              el('span', { className: 'sr-only' }, 'Wind '),
+              windCompact
+            )
+          )
+        );
+      }
+
+      btn24.setAttribute('aria-pressed', hourlyRange === 24 ? 'true' : 'false');
+      btn48.setAttribute('aria-pressed', hourlyRange === 48 ? 'true' : 'false');
+
+      if (clampScroll) {
+        const maxScrollLeft = Math.max(0, stripEl.scrollWidth - stripEl.clientWidth);
+        if (stripEl.scrollLeft > maxScrollLeft) {
+          stripEl.scrollLeft = maxScrollLeft;
+        }
+      }
     }
+
+    syncHourlyContent(false);
 
     const scrollStripBy = (/** @type {number} */ delta) => {
       if (typeof stripEl.scrollBy === 'function') {
@@ -550,20 +748,7 @@ export function createWeatherPanel(containerEl, callbacks) {
     return el(
       'section',
       { className: 'section-block hourly-section', 'data-testid': 'hourly-forecast' },
-      el(
-        'div',
-        { className: 'hourly-chart-wrap', 'aria-hidden': 'true' },
-        svgEl(
-          'svg',
-          {
-            className: 'hourly-sparkline-svg',
-            viewBox: `0 0 ${sparkWidth} ${sparkHeight}`,
-            preserveAspectRatio: 'none'
-          },
-          svgEl('path', { className: 'hourly-sparkline-area', d: areaD }),
-          svgEl('path', { className: 'hourly-sparkline-path', d: lineD })
-        )
-      ),
+      el('div', { className: 'hourly-chart-wrap', 'aria-hidden': 'true' }, sparkSvg),
       el(
         'div',
         { className: 'section-header' },
@@ -574,38 +759,8 @@ export function createWeatherPanel(containerEl, callbacks) {
           el(
             'div',
             { className: 'segmented-control', role: 'group', 'aria-label': 'Hourly forecast range' },
-            el(
-              'button',
-              {
-                type: 'button',
-                className: 'segmented-btn',
-                'data-testid': 'hourly-range-24h',
-                'aria-pressed': hourlyRange === 24 ? 'true' : 'false',
-                onClick: () => {
-                  if (hourlyRange !== 24) {
-                    hourlyRange = 24;
-                    if (lastState) render(lastState);
-                  }
-                }
-              },
-              '24h'
-            ),
-            el(
-              'button',
-              {
-                type: 'button',
-                className: 'segmented-btn',
-                'data-testid': 'hourly-range-48h',
-                'aria-pressed': hourlyRange === 48 ? 'true' : 'false',
-                onClick: () => {
-                  if (hourlyRange !== 48) {
-                    hourlyRange = 48;
-                    if (lastState) render(lastState);
-                  }
-                }
-              },
-              '48h'
-            )
+            btn24,
+            btn48
           ),
           el(
             'button',
@@ -660,12 +815,14 @@ export function createWeatherPanel(containerEl, callbacks) {
 
     for (let i = 0; i < count; i++) {
       const dateStr = daily.time[i];
+      const dayKey = typeof dateStr === 'string' && dateStr.trim() ? dateStr : String(i);
+      const detailsId = buildDailyDetailsId(dateStr, i);
       const lo = daily.temperatureMinC[i];
       const hi = daily.temperatureMaxC[i];
       const code = daily.weatherCode[i] ?? -1;
       const prob = daily.precipitationProbabilityMax[i];
       const dayWmo = getWmoInfo(code, true);
-      const isExpanded = expandedDays.has(dateStr);
+      const isExpanded = expandedDays.has(dayKey);
 
       const safeLo = typeof lo === 'number' && Number.isFinite(lo) ? lo : globalMin;
       const safeHi = typeof hi === 'number' && Number.isFinite(hi) ? hi : globalMax;
@@ -689,43 +846,9 @@ export function createWeatherPanel(containerEl, callbacks) {
       const sunrise = daily.sunrise[i];
       const sunset = daily.sunset[i];
 
-      const triggerBtn = el(
-        'button',
-        {
-          type: 'button',
-          className: 'daily-row-trigger',
-          'aria-expanded': isExpanded ? 'true' : 'false',
-          onClick: () => {
-            if (expandedDays.has(dateStr)) {
-              expandedDays.delete(dateStr);
-            } else {
-              expandedDays.add(dateStr);
-            }
-            if (lastState) render(lastState);
-          }
-        },
-        el('span', { className: 'daily-day-name' }, formatDailyLabel(dateStr, i)),
-        createWeatherIcon(dayWmo.iconKey, { size: 22 }),
-        el('span', { className: 'daily-precip-prob tabular-nums' }, showProb ? `${Math.round(prob)}%` : ''),
-        el('span', { className: 'daily-temp-low tabular-nums' }, formatTemp(lo, units)),
-        el(
-          'div',
-          { className: 'daily-range-track', 'aria-hidden': 'true' },
-          el('div', {
-            className: 'daily-range-fill',
-            style: { left: `${leftPct.toFixed(1)}%`, width: `${widthPct.toFixed(1)}%` }
-          }),
-          showTodayDot
-            ? el('span', { className: 'daily-current-dot', style: { left: `${curDotPct.toFixed(1)}%` } })
-            : null
-        ),
-        el('span', { className: 'daily-temp-high tabular-nums' }, formatTemp(hi, units)),
-        createUiIcon('chevronDown', { size: 14, className: 'daily-chevron' })
-      );
-
       const detailsEl = el(
         'div',
-        { className: 'daily-row-details', hidden: !isExpanded },
+        { id: detailsId, className: 'daily-row-details', hidden: !isExpanded },
         el(
           'div',
           { className: 'daily-detail-item' },
@@ -764,6 +887,58 @@ export function createWeatherPanel(containerEl, callbacks) {
             `${formatLocalTime(sunrise, timezone)} / ${formatLocalTime(sunset, timezone)}`
           )
         )
+      );
+
+      const triggerBtn = el(
+        'button',
+        {
+          type: 'button',
+          className: 'daily-row-trigger',
+          'aria-expanded': isExpanded ? 'true' : 'false',
+          'aria-controls': detailsId,
+          onClick: () => {
+            if (expandedDays.has(dayKey)) {
+              expandedDays.delete(dayKey);
+            } else {
+              expandedDays.add(dayKey);
+            }
+            const nextExpanded = expandedDays.has(dayKey);
+            triggerBtn.setAttribute('aria-expanded', nextExpanded ? 'true' : 'false');
+            detailsEl.hidden = !nextExpanded;
+          }
+        },
+        el('span', { className: 'daily-day-name' }, formatDailyLabel(dateStr, i)),
+        createWeatherIcon(dayWmo.iconKey, { size: 22 }),
+        el('span', { className: 'sr-only' }, `, ${dayWmo.label}`),
+        el(
+          'span',
+          { className: 'daily-precip-prob tabular-nums' },
+          showProb ? [el('span', { className: 'sr-only' }, ', Precipitation '), `${Math.round(prob)}%`] : ''
+        ),
+        el(
+          'span',
+          { className: 'daily-temp-low tabular-nums' },
+          el('span', { className: 'sr-only' }, ', Low '),
+          formatTemp(lo, units)
+        ),
+        el(
+          'div',
+          { className: 'daily-range-track', 'aria-hidden': 'true' },
+          el('div', {
+            className: 'daily-range-fill',
+            style: { left: `${leftPct.toFixed(1)}%`, width: `${widthPct.toFixed(1)}%` }
+          }),
+          showTodayDot
+            ? el('span', { className: 'daily-current-dot', style: { left: `${curDotPct.toFixed(1)}%` } })
+            : null
+        ),
+        el(
+          'span',
+          { className: 'daily-temp-high tabular-nums' },
+          el('span', { className: 'sr-only' }, ', High '),
+          formatTemp(hi, units)
+        ),
+        createUiIcon('chevronDown', { size: 14, className: 'daily-chevron' })
       );
 
       listEl.appendChild(
