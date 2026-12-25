@@ -89,8 +89,8 @@ function buildSunNodes(cx, cy, r) {
       cx,
       cy,
       r,
-      fill: '#F59E0B',
-      stroke: '#F59E0B',
+      fill: 'var(--icon-sun)',
+      stroke: 'var(--icon-sun)',
       'stroke-width': '1.2'
     })
   ];
@@ -104,7 +104,7 @@ function buildSunNodes(cx, cy, r) {
         y1: (cy + Math.sin(a) * inner).toFixed(2),
         x2: (cx + Math.cos(a) * outer).toFixed(2),
         y2: (cy + Math.sin(a) * outer).toFixed(2),
-        stroke: '#F59E0B',
+        stroke: 'var(--icon-sun)',
         'stroke-width': '1.7',
         'stroke-linecap': 'round'
       })
@@ -125,13 +125,13 @@ function buildMoonNodes(transform = '') {
       attrs,
       svgEl('path', {
         d: 'M15.8 14.9A6.2 6.2 0 0 1 9.1 5.2a6.4 6.4 0 1 0 9.6 8.3 6.1 6.1 0 0 1-2.9 1.4Z',
-        fill: '#BAE6FD',
-        stroke: '#7DD3FC',
+        fill: 'var(--icon-moon)',
+        stroke: 'var(--icon-moon-stroke)',
         'stroke-width': '1.4',
         'stroke-linejoin': 'round'
       }),
-      svgEl('circle', { cx: 17.5, cy: 6.2, r: 0.9, fill: '#E0F2FE' }),
-      svgEl('circle', { cx: 19.3, cy: 9.1, r: 0.65, fill: '#E0F2FE' })
+      svgEl('circle', { cx: 17.5, cy: 6.2, r: 0.9, fill: 'var(--icon-moon)' }),
+      svgEl('circle', { cx: 19.3, cy: 9.1, r: 0.65, fill: 'var(--icon-moon)' })
     )
   ];
 }
@@ -160,7 +160,7 @@ function buildCloud(opts = {}) {
 function buildRainDrops(xs, opts = {}) {
   const y1 = opts.y1 ?? 19.3;
   const y2 = opts.y2 ?? 22.2;
-  const color = opts.color ?? '#38BDF8';
+  const color = opts.color ?? 'var(--icon-rain)';
   return xs.map((x) =>
     svgEl('line', {
       x1: x,
@@ -182,7 +182,7 @@ function buildRainDrops(xs, opts = {}) {
  */
 function buildSnowFlakes(xs, opts = {}) {
   const y = opts.y ?? 20.6;
-  const color = opts.color ?? '#BAE6FD';
+  const color = opts.color ?? 'var(--icon-snow)';
   return xs.map((x) =>
     svgEl('circle', {
       cx: x,
@@ -200,8 +200,8 @@ function buildSnowFlakes(xs, opts = {}) {
 function buildLightning(xShift = 0) {
   return svgEl('path', {
     d: `M${12.8 + xShift} 14.5 L${10.2 + xShift} 18.8 H${12.7 + xShift} L${11.2 + xShift} 22.7 L${15.3 + xShift} 17.6 H${12.6 + xShift} Z`,
-    fill: '#F59E0B',
-    stroke: '#F59E0B',
+    fill: 'var(--icon-sun)',
+    stroke: 'var(--icon-sun)',
     'stroke-width': '0.8',
     'stroke-linejoin': 'round'
   });
@@ -240,20 +240,20 @@ function renderWmoNodes(key) {
       ];
     case 'overcast':
       return [
-        buildCloud({ transform: 'translate(2.5 -2.2) scale(0.75)', stroke: '#94A3B8' }),
+        buildCloud({ transform: 'translate(2.5 -2.2) scale(0.75)', stroke: 'var(--icon-cloud)' }),
         buildCloud({ transform: 'translate(-0.5 1.4) scale(0.95)' })
       ];
     case 'fog':
       return [
-        buildCloud({ transform: 'translate(0 -1.8) scale(0.88)', stroke: '#94A3B8' }),
-        svgEl('line', { x1: 4.5, y1: 17.6, x2: 19.5, y2: 17.6, stroke: '#94A3B8', 'stroke-width': '1.7', 'stroke-linecap': 'round' }),
-        svgEl('line', { x1: 6.2, y1: 20.6, x2: 17.8, y2: 20.6, stroke: '#94A3B8', 'stroke-width': '1.7', 'stroke-linecap': 'round' })
+        buildCloud({ transform: 'translate(0 -1.8) scale(0.88)', stroke: 'var(--icon-cloud)' }),
+        svgEl('line', { x1: 4.5, y1: 17.6, x2: 19.5, y2: 17.6, stroke: 'var(--icon-cloud)', 'stroke-width': '1.7', 'stroke-linecap': 'round' }),
+        svgEl('line', { x1: 6.2, y1: 20.6, x2: 17.8, y2: 20.6, stroke: 'var(--icon-cloud)', 'stroke-width': '1.7', 'stroke-linecap': 'round' })
       ];
     case 'rime-fog':
       return [
-        buildCloud({ transform: 'translate(0 -1.8) scale(0.88)', stroke: '#7DD3FC' }),
-        svgEl('line', { x1: 4.5, y1: 17.6, x2: 19.5, y2: 17.6, stroke: '#7DD3FC', 'stroke-width': '1.7', 'stroke-linecap': 'round' }),
-        ...buildSnowFlakes([8.5, 15.5], { y: 20.7, color: '#BAE6FD' })
+        buildCloud({ transform: 'translate(0 -1.8) scale(0.88)', stroke: 'var(--icon-ice)' }),
+        svgEl('line', { x1: 4.5, y1: 17.6, x2: 19.5, y2: 17.6, stroke: 'var(--icon-ice)', 'stroke-width': '1.7', 'stroke-linecap': 'round' }),
+        ...buildSnowFlakes([8.5, 15.5], { y: 20.7, color: 'var(--icon-snow)' })
       ];
     case 'drizzle-light':
       return [buildCloud({ transform: 'translate(0 -1.5) scale(0.92)' }), ...buildRainDrops([10.5, 14.5], { dashed: true })];
@@ -264,14 +264,14 @@ function renderWmoNodes(key) {
     case 'freezing-drizzle-light':
       return [
         buildCloud({ transform: 'translate(0 -1.5) scale(0.92)' }),
-        ...buildRainDrops([9.5], { dashed: true, color: '#67E8F9' }),
-        ...buildSnowFlakes([14.8], { color: '#A5F3FC' })
+        ...buildRainDrops([9.5], { dashed: true, color: 'var(--icon-ice)' }),
+        ...buildSnowFlakes([14.8], { color: 'var(--icon-snow)' })
       ];
     case 'freezing-drizzle-dense':
       return [
         buildCloud({ transform: 'translate(0 -1.5) scale(0.92)' }),
-        ...buildRainDrops([8.2, 14.4], { dashed: true, color: '#67E8F9' }),
-        ...buildSnowFlakes([11.5, 17.2], { color: '#A5F3FC' })
+        ...buildRainDrops([8.2, 14.4], { dashed: true, color: 'var(--icon-ice)' }),
+        ...buildSnowFlakes([11.5, 17.2], { color: 'var(--icon-snow)' })
       ];
     case 'rain-slight':
       return [buildCloud({ transform: 'translate(0 -1.5) scale(0.92)' }), ...buildRainDrops([10, 14.5])];
@@ -282,14 +282,14 @@ function renderWmoNodes(key) {
     case 'freezing-rain-light':
       return [
         buildCloud({ transform: 'translate(0 -1.5) scale(0.92)' }),
-        ...buildRainDrops([9.5], { color: '#2DD4BF' }),
-        ...buildSnowFlakes([14.8], { color: '#99F6E4' })
+        ...buildRainDrops([9.5], { color: 'var(--icon-ice)' }),
+        ...buildSnowFlakes([14.8], { color: 'var(--icon-ice)' })
       ];
     case 'freezing-rain-heavy':
       return [
         buildCloud({ transform: 'translate(0 -1.5) scale(0.92)' }),
-        ...buildRainDrops([8.2, 14.5], { color: '#2DD4BF' }),
-        ...buildSnowFlakes([11.5, 17.3], { color: '#99F6E4' })
+        ...buildRainDrops([8.2, 14.5], { color: 'var(--icon-ice)' }),
+        ...buildSnowFlakes([11.5, 17.3], { color: 'var(--icon-ice)' })
       ];
     case 'snow-slight':
       return [buildCloud({ transform: 'translate(0 -1.5) scale(0.92)' }), ...buildSnowFlakes([9.5, 14.5])];
@@ -304,8 +304,8 @@ function renderWmoNodes(key) {
     case 'snow-grains':
       return [
         buildCloud({ transform: 'translate(0 -1.5) scale(0.92)' }),
-        svgEl('polygon', { points: '9,19.4 10.3,20.7 9,22 7.7,20.7', fill: '#BAE6FD' }),
-        svgEl('polygon', { points: '14.8,19.4 16.1,20.7 14.8,22 13.5,20.7', fill: '#BAE6FD' })
+        svgEl('polygon', { points: '9,19.4 10.3,20.7 9,22 7.7,20.7', fill: 'var(--icon-snow)' }),
+        svgEl('polygon', { points: '14.8,19.4 16.1,20.7 14.8,22 13.5,20.7', fill: 'var(--icon-snow)' })
       ];
     case 'showers-slight-day':
       return [
@@ -327,7 +327,7 @@ function renderWmoNodes(key) {
     case 'showers-violent':
       return [
         buildCloud({ transform: 'translate(0 -2.1) scale(0.92)' }),
-        ...buildRainDrops([7.2, 10.4, 13.6, 16.8], { y1: 18.2, y2: 22.8, color: '#0EA5E9' })
+        ...buildRainDrops([7.2, 10.4, 13.6, 16.8], { y1: 18.2, y2: 22.8, color: 'var(--icon-rain)' })
       ];
     case 'snow-showers-slight-day':
       return [
@@ -356,7 +356,7 @@ function renderWmoNodes(key) {
       return [
         buildCloud({ transform: 'translate(0 -2.1) scale(0.92)' }),
         buildLightning(-1.2),
-        svgEl('polygon', { points: '16.8,18.6 18.1,19.9 16.8,21.2 15.5,19.9', fill: '#E0F2FE' })
+        svgEl('polygon', { points: '16.8,18.6 18.1,19.9 16.8,21.2 15.5,19.9', fill: 'var(--icon-snow)' })
       ];
     case 'thunderstorm-heavy':
       return [
@@ -368,13 +368,13 @@ function renderWmoNodes(key) {
       return [
         buildCloud({ transform: 'translate(0 -2.1) scale(0.92)' }),
         buildLightning(-1.4),
-        svgEl('polygon', { points: '7.5,18.6 8.8,19.9 7.5,21.2 6.2,19.9', fill: '#E0F2FE' }),
-        svgEl('polygon', { points: '16.8,18.6 18.1,19.9 16.8,21.2 15.5,19.9', fill: '#E0F2FE' })
+        svgEl('polygon', { points: '7.5,18.6 8.8,19.9 7.5,21.2 6.2,19.9', fill: 'var(--icon-snow)' }),
+        svgEl('polygon', { points: '16.8,18.6 18.1,19.9 16.8,21.2 15.5,19.9', fill: 'var(--icon-snow)' })
       ];
     case 'unknown':
     default:
       return [
-        buildCloud({ transform: 'translate(0 -1) scale(0.92)', stroke: '#94A3B8' }),
+        buildCloud({ transform: 'translate(0 -1) scale(0.92)', stroke: 'var(--icon-cloud)' }),
         svgEl('path', {
           d: 'M10.7 11.4a1.6 1.6 0 1 1 2.7 1.1c-.4.4-.9.7-.9 1.4',
           stroke: 'currentColor',

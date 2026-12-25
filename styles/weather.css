@@ -23,6 +23,11 @@
   border-color: var(--accent-sky);
 }
 
+.search-input-wrap:has(.search-input:focus-visible) {
+  outline: 2px solid var(--accent-sky);
+  outline-offset: 2px;
+}
+
 .search-input-icon {
   color: var(--text-muted);
 }
@@ -32,9 +37,16 @@
   min-width: 0;
   background: transparent;
   border: none;
-  outline: none;
+  outline: 2px solid transparent;
   font-size: 0.875rem;
   color: var(--text-primary);
+}
+
+@supports not selector(:has(*)) {
+  .search-input:focus-visible {
+    outline: 2px solid var(--accent-sky);
+    outline-offset: 2px;
+  }
 }
 
 .search-input::placeholder {
