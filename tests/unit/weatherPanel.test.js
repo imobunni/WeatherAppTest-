@@ -503,6 +503,133 @@ describe('Weather UI Modules (weatherPanel, searchHeader, statusBanner)', () => 
 
       panel.destroy();
     });
+
+    it('renders dash placeholders for null current fields in Imperial units with no false zero readings', () => {
+      const host = document.createElement('div');
+      document.body.appendChild(host);
+      const panel = createWeatherPanel(host, {
+        onToggleFavorite: vi.fn(),
+        onFocusRadarSite: vi.fn()
+      });
+
+      const state = createInitialState({ hash: '' });
+      state.units = 'imperial';
+      state.forecast = makeForecastFixture({
+        pressureTrend3h: { deltaHpa: null, direction: 'steady' },
+        current: {
+          time: '2026-12-23T16:00',
+          interval: 900,
+          temperatureC: null,
+          relativeHumidity: null,
+          apparentTemperatureC: null,
+          isDay: true,
+          precipitationMm: null,
+          rainMm: null,
+          showersMm: null,
+          snowfallCm: null,
+          weatherCode: -1,
+          cloudCover: null,
+          pressureMslHpa: null,
+          surfacePressureHpa: null,
+          windSpeedKmh: null,
+          windDirectionDeg: null,
+          windGustsKmh: null,
+          dewPointC: null,
+          visibilityM: null,
+          uvIndex: null,
+          precipitationProbability: null
+        }
+      });
+      state.airQuality = makeAirQualityFixture();
+
+      panel.update(state);
+
+      // Hero temperature & feels-like
+      expect(host.querySelector('[data-testid="current-temp"]')?.textContent).toBe('—');
+      const feelsLine = host.querySelector('.hero-feels-line')?.textContent ?? '';
+      expect(feelsLine).toContain('Feels like —');
+      expect(feelsLine).not.toContain('32°');
+
+      // Daily current-temperature dot omitted when current.temperatureC is null
+      expect(host.querySelector('.daily-current-dot')).toBeNull();
+
+      // Wind tile: dash value, no compass icon, no 0° angle
+      const windTile = host.querySelector('[data-testid="metric-wind"]');
+      expect(windTile?.querySelector('.metric-value')?.textContent).toBe('—');
+      expect(windTile?.querySelector('.metric-compass')).toBeNull();
+      expect(windTile?.querySelector('.metric-sub')?.textContent).toBe('— · Gusts —');
+      expect(windTile?.textContent).not.toContain('0°');
+
+      // Humidity & Dew point
+      const humidityTile = host.querySelector('[data-testid="metric-humidity"]');
+      expect(humidityTile?.querySelector('.metric-value')?.textContent).toBe('—');
+      expect(humidityTile?.querySelector('.metric-sub')?.textContent).toBe('Dew point — · —');
+      expect(humidityTile?.textContent).not.toContain('0%');
+      expect(humidityTile?.textContent).not.toContain('32°');
+
+      // Pressure
+      const pressureTile = host.querySelector('[data-testid="metric-pressure"]');
+      expect(pressureTile?.querySelector('.metric-value')?.textContent).toBe('—');
+      expect(pressureTile?.textContent).not.toContain('0.00 inHg');
+
+      // UV Index: dash value, Unknown band, no scale marker
+      const uvTile = host.querySelector('[data-testid="metric-uv"]');
+      expect(uvTile?.querySelector('.metric-value')?.textContent).toBe('— · Unknown');
+      expect(uvTile?.querySelector('.metric-scale-marker')).toBeNull();
+
+      // Visibility
+      const visibilityTile = host.querySelector('[data-testid="metric-visibility"]');
+      expect(visibilityTile?.querySelector('.metric-value')?.textContent).toBe('—');
+      expect(visibilityTile?.querySelector('.metric-sub')?.textContent).toBe('—');
+      expect(visibilityTile?.textContent).not.toContain('0.0 mi');
+      expect(visibilityTile?.textContent).not.toContain('Fog / Poor');
+
+      // Precipitation & Cloud Cover
+      const precipTile = host.querySelector('[data-testid="metric-precip"]');
+      expect(precipTile?.querySelector('.metric-value')?.textContent).toBe('—');
+      expect(precipTile?.querySelector('.metric-sub')?.textContent).toContain('Clouds —');
+      expect(precipTile?.querySelector('.metric-sub')?.textContent).not.toContain('0%');
+
+      // Verify explicit 0 values still render as valid numeric measurements
+      const zeroForecast = makeForecastFixture({
+        pressureTrend3h: { deltaHpa: 0, direction: 'steady' },
+        current: {
+          time: '2026-12-23T16:00',
+          interval: 900,
+          temperatureC: 0,
+          relativeHumidity: 0,
+          apparentTemperatureC: 0,
+          isDay: true,
+          precipitationMm: 0,
+          rainMm: 0,
+          showersMm: 0,
+          snowfallCm: 0,
+          weatherCode: 0,
+          cloudCover: 0,
+          pressureMslHpa: 0,
+          surfacePressureHpa: 0,
+          windSpeedKmh: 0,
+          windDirectionDeg: 0,
+          windGustsKmh: 0,
+          dewPointC: 0,
+          visibilityM: 0,
+          uvIndex: 0,
+          precipitationProbability: 0
+        }
+      });
+      panel.update({ ...state, forecast: zeroForecast });
+
+      expect(host.querySelector('[data-testid="current-temp"]')?.textContent).toBe('32°');
+      expect(host.querySelector('.daily-current-dot')).not.toBeNull();
+      expect(host.querySelector('[data-testid="metric-wind"] .metric-compass')).not.toBeNull();
+      expect(host.querySelector('[data-testid="metric-wind"] .metric-sub')?.textContent).toBe('N 0° · Gusts 0 mph');
+      expect(host.querySelector('[data-testid="metric-humidity"] .metric-value')?.textContent).toBe('0%');
+      expect(host.querySelector('[data-testid="metric-uv"] .metric-value')?.textContent).toBe('0.0 · Low');
+      expect(host.querySelector('[data-testid="metric-uv"] .metric-scale-marker')).not.toBeNull();
+      expect(host.querySelector('[data-testid="metric-precip"] .metric-sub')?.textContent).toContain('Clouds 0%');
+
+      panel.destroy();
+    });
   });
 
   describe('createSearchHeader', () => {
@@ -644,6 +771,51 @@ describe('Weather UI Modules (weatherPanel, searchHeader, statusBanner)', () => 
       vi.advanceTimersByTime(500);
       await vi.runAllTimersAsync();
       expect(searchLocationsFn).toHaveBeenCalledTimes(1);
+
+      header.destroy();
+    });
+
+    it('renders dash placeholder for saved cities with null temperatureC and preserves explicit 0°C', async () => {
+      const host = document.createElement('header');
+      document.body.appendChild(host);
+
+      const fetchBatchWeatherFn = vi.fn(async () => [
+        { temperatureC: null, weatherCode: -1, isDay: true },
+        { temperatureC: 0, weatherCode: 0, isDay: true }
+      ]);
+
+      const header = createSearchHeader(host, {
+        onSelectLocation: vi.fn(),
+        onRequestGeolocation: vi.fn(),
+        onChangeUnits: vi.fn(),
+        onToggleTheme: vi.fn(),
+        onRemoveFavorite: vi.fn(),
+        searchLocationsFn: vi.fn(async () => []),
+        fetchBatchWeatherFn
+      });
+
+      const state = createInitialState({ hash: '' });
+      state.units = 'imperial';
+      state.favorites = [
+        { name: 'Seattle', admin1: 'Washington', countryCode: 'US', lat: 47.6062, lon: -122.3321 },
+        { name: 'Denver', admin1: 'Colorado', countryCode: 'US', lat: 39.7392, lon: -104.9903 }
+      ];
+      header.update(state);
+
+      const favBtn = /** @type {HTMLButtonElement} */ (host.querySelector('[data-testid="favorites-dropdown-btn"]'));
+      favBtn.click();
+      await Promise.resolve();
+      await Promise.resolve();
+
+      const chips = host.querySelectorAll('[data-testid="saved-city-chip"]');
+      expect(chips).toHaveLength(2);
+      expect(chips[0].textContent).toContain('Seattle');
+      expect(chips[0].querySelector('.saved-city-weather')?.textContent).toBe('—');
+      expect(chips[0].textContent).not.toContain('32°');
+      expect(chips[0].textContent).not.toContain('0°');
+
+      expect(chips[1].textContent).toContain('Denver');
+      expect(chips[1].querySelector('.saved-city-weather')?.textContent).toBe('32°');
 
       header.destroy();
     });

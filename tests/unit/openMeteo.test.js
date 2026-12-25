@@ -119,6 +119,115 @@ describe('src/api/openMeteo.js', () => {
       expect(data.fetchedAtMs).toBe(1000);
     });
 
+    it('preserves null for all 17 numeric current fields while keeping explicit 0 values and defaults', async () => {
+      const nullJson = makeMockForecastJson();
+      nullJson.current = {
+        time: '2026-12-23T16:45',
+        interval: null,
+        temperature_2m: null,
+        relative_humidity_2m: null,
+        apparent_temperature: null,
+        is_day: 1,
+        precipitation: null,
+        rain: null,
+        showers: null,
+        snowfall: null,
+        weather_code: null,
+        cloud_cover: null,
+        pressure_msl: null,
+        surface_pressure: null,
+        wind_speed_10m: null,
+        wind_direction_10m: null,
+        wind_gusts_10m: null,
+        dew_point_2m: null,
+        visibility: null,
+        uv_index: null,
+        precipitation_probability: null
+      };
+
+      const nullFetch = vi.fn(async () => new Response(JSON.stringify(nullJson), { status: 200 }));
+      const nullData = await fetchWeatherForecast(35.4676, -97.5164, { fetchImpl: nullFetch, nowMs: 2000 });
+
+      expect(nullData.current).toEqual({
+        time: '2026-12-23T16:45',
+        interval: 900,
+        temperatureC: null,
+        relativeHumidity: null,
+        apparentTemperatureC: null,
+        isDay: true,
+        precipitationMm: null,
+        rainMm: null,
+        showersMm: null,
+        snowfallCm: null,
+        weatherCode: -1,
+        cloudCover: null,
+        pressureMslHpa: null,
+        surfacePressureHpa: null,
+        windSpeedKmh: null,
+        windDirectionDeg: null,
+        windGustsKmh: null,
+        dewPointC: null,
+        visibilityM: null,
+        uvIndex: null,
+        precipitationProbability: null
+      });
+      expect(nullData.pressureTrend3h).toEqual({ deltaHpa: null, direction: 'steady' });
+
+      clearOpenMeteoCache();
+
+      const zeroJson = makeMockForecastJson({ currentPressure: 0 });
+      zeroJson.current = {
+        time: '2026-12-23T16:45',
+        interval: 900,
+        temperature_2m: 0,
+        relative_humidity_2m: 0,
+        apparent_temperature: 0,
+        is_day: 0,
+        precipitation: 0,
+        rain: 0,
+        showers: 0,
+        snowfall: 0,
+        weather_code: 0,
+        cloud_cover: 0,
+        pressure_msl: 0,
+        surface_pressure: 0,
+        wind_speed_10m: 0,
+        wind_direction_10m: 0,
+        wind_gusts_10m: 0,
+        dew_point_2m: 0,
+        visibility: 0,
+        uv_index: 0,
+        precipitation_probability: 0
+      };
+
+      const zeroFetch = vi.fn(async () => new Response(JSON.stringify(zeroJson), { status: 200 }));
+      const zeroData = await fetchWeatherForecast(35.4676, -97.5164, { fetchImpl: zeroFetch, nowMs: 3000 });
+
+      expect(zeroData.current).toEqual({
+        time: '2026-12-23T16:45',
+        interval: 900,
+        temperatureC: 0,
+        relativeHumidity: 0,
+        apparentTemperatureC: 0,
+        isDay: false,
+        precipitationMm: 0,
+        rainMm: 0,
+        showersMm: 0,
+        snowfallCm: 0,
+        weatherCode: 0,
+        cloudCover: 0,
+        pressureMslHpa: 0,
+        surfacePressureHpa: 0,
+        windSpeedKmh: 0,
+        windDirectionDeg: 0,
+        windGustsKmh: 0,
+        dewPointC: 0,
+        visibilityM: 0,
+        uvIndex: 0,
+        precipitationProbability: 0
+      });
+    });
+
     it('computes 3-hour pressure trend for rising, falling, steady boundaries, and null', async () => {
       const cases = [
         { currentPressure: 1015.4, past: 1013.0, expected: { deltaHpa: 2.4, direction: 'rising' } },
@@ -343,6 +452,23 @@ describe('src/api/openMeteo.js', () => {
       expect(multi).toEqual([
         { temperatureC: 12.0, weatherCode: 3, isDay: false },
         { temperatureC: -4.5, weatherCode: 71, isDay: true }
+      ]);
+    });
+
+    it('preserves null temperatureC and explicit 0 temperatureC in batch responses', async () => {
+      const batchMock = vi.fn(async () =>
+        new Response(JSON.stringify([
+          { current: { temperature_2m: null, weather_code: null, is_day: 1 } },
+          { current: { temperature_2m: 0, weather_code: 0, is_day: 0 } }
+        ]), { status: 200 })
+      );
+      const batch = await fetchBatchCurrentWeather(
+        [{ lat: 35.46, lon: -97.51 }, { lat: 41.87, lon: -87.62 }],
+        { fetchImpl: batchMock }
+      );
+      expect(batch).toEqual([
+        { temperatureC: null, weatherCode: -1, isDay: true },
+        { temperatureC: 0, weatherCode: 0, isDay: false }
       ]);
     });
 

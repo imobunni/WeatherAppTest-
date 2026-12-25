@@ -385,25 +385,25 @@ export async function fetchWeatherForecast(lat, lon, options = {}) {
     current: {
       time: typeof cur.time === 'string' ? cur.time : '',
       interval: toFiniteNumber(cur.interval, 900),
-      temperatureC: toFiniteNumber(cur.temperature_2m),
-      relativeHumidity: toFiniteNumber(cur.relative_humidity_2m),
-      apparentTemperatureC: toFiniteNumber(cur.apparent_temperature),
+      temperatureC: toFiniteOrNull(cur.temperature_2m),
+      relativeHumidity: toFiniteOrNull(cur.relative_humidity_2m),
+      apparentTemperatureC: toFiniteOrNull(cur.apparent_temperature),
       isDay: cur.is_day !== 0 && cur.is_day !== false,
-      precipitationMm: toFiniteNumber(cur.precipitation),
-      rainMm: toFiniteNumber(cur.rain),
-      showersMm: toFiniteNumber(cur.showers),
-      snowfallCm: toFiniteNumber(cur.snowfall),
+      precipitationMm: toFiniteOrNull(cur.precipitation),
+      rainMm: toFiniteOrNull(cur.rain),
+      showersMm: toFiniteOrNull(cur.showers),
+      snowfallCm: toFiniteOrNull(cur.snowfall),
       weatherCode: toFiniteNumber(cur.weather_code, -1),
-      cloudCover: toFiniteNumber(cur.cloud_cover),
-      pressureMslHpa: toFiniteNumber(cur.pressure_msl),
-      surfacePressureHpa: toFiniteNumber(cur.surface_pressure),
-      windSpeedKmh: toFiniteNumber(cur.wind_speed_10m),
-      windDirectionDeg: toFiniteNumber(cur.wind_direction_10m),
-      windGustsKmh: toFiniteNumber(cur.wind_gusts_10m),
-      dewPointC: toFiniteNumber(cur.dew_point_2m),
-      visibilityM: toFiniteNumber(cur.visibility),
-      uvIndex: toFiniteNumber(cur.uv_index),
-      precipitationProbability: toFiniteNumber(cur.precipitation_probability)
+      cloudCover: toFiniteOrNull(cur.cloud_cover),
+      pressureMslHpa: toFiniteOrNull(cur.pressure_msl),
+      surfacePressureHpa: toFiniteOrNull(cur.surface_pressure),
+      windSpeedKmh: toFiniteOrNull(cur.wind_speed_10m),
+      windDirectionDeg: toFiniteOrNull(cur.wind_direction_10m),
+      windGustsKmh: toFiniteOrNull(cur.wind_gusts_10m),
+      dewPointC: toFiniteOrNull(cur.dew_point_2m),
+      visibilityM: toFiniteOrNull(cur.visibility),
+      uvIndex: toFiniteOrNull(cur.uv_index),
+      precipitationProbability: toFiniteOrNull(cur.precipitation_probability)
     },
     hourly: {
       time: mapStringArray(hr.time),
@@ -598,7 +598,7 @@ export async function fetchBatchCurrentWeather(locations, options = {}) {
     }
     const cur = item.current;
     return {
-      temperatureC: toFiniteNumber(cur.temperature_2m),
+      temperatureC: toFiniteOrNull(cur.temperature_2m),
       weatherCode: toFiniteNumber(cur.weather_code, -1),
       isDay: cur.is_day !== 0 && cur.is_day !== false
     };
