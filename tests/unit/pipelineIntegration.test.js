@@ -5,7 +5,7 @@ import { decompress } from '../../vendor/bzip2/bzip2.esm.js';
 import { createRadarPipeline, processScanBytes } from '../../src/radar/pipeline.js';
 import { createRadarWorkerBridge } from '../../src/radar/workerBridge.js';
 import { PREFS_STORAGE_KEY } from '../../src/state/store.js';
-import { createApp, isEditableTarget } from '../../src/main.js';
+import { createApp, isEditableTarget, isMapCanvasTarget } from '../../src/main.js';
 
 const require = createRequire(import.meta.url);
 require('../../vendor/leaflet/leaflet.js');
@@ -677,6 +677,32 @@ describe('src/main.js app integration & keyboard shortcuts', () => {
     expect(isEditableTarget(null)).toBe(false);
   });
 
+  it('guards map canvas targets in isMapCanvasTarget', () => {
+    const mapCanvas = document.createElement('div');
+    mapCanvas.id = 'radar-map-canvas';
+    const leafletChild = document.createElement('div');
+    mapCanvas.appendChild(leafletChild);
+
+    const leafletContainer = document.createElement('div');
+    leafletContainer.className = 'leaflet-container';
+    const marker = document.createElement('button');
+    leafletContainer.appendChild(marker);
+
+    const overlayHost = document.createElement('div');
+    overlayHost.id = 'radar-overlay-host';
+    const overlayBtn = document.createElement('button');
+    overlayHost.appendChild(overlayBtn);
+
+    expect(isMapCanvasTarget(mapCanvas)).toBe(true);
+    expect(isMapCanvasTarget(leafletChild)).toBe(true);
+    expect(isMapCanvasTarget(leafletContainer)).toBe(true);
+    expect(isMapCanvasTarget(marker)).toBe(true);
+    expect(isMapCanvasTarget(overlayHost)).toBe(false);
+    expect(isMapCanvasTarget(overlayBtn)).toBe(false);
+    expect(isMapCanvasTarget(window)).toBe(false);
+    expect(isMapCanvasTarget(null)).toBe(false);
+  });
+
   it('wires Open-Meteo, adaptive NEXRAD worker loop, bidirectional sync, prefs, hash & shortcuts', async () => {
     const stations = [
       {
@@ -830,8 +856,22 @@ describe('src/main.js app integration & keyboard shortcuts', () => {
     // Hash synced with site & units
     expect(window.location.hash).toContain('site=KTLX');
 
-    // Keyboard shortcut 'u' toggles units and updates all 9 persisted prefs
-    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'u', bubbles: true }));
+    // Bare single-character keys must NOT trigger global shortcuts (WCAG 2.2 SC 2.1.4)
+    const searchInput = /** @type {HTMLInputElement} */ (
+      document.querySelector('[data-testid="location-search-input"]')
+    );
+    expect(document.querySelector('.search-shortcut-hint')?.textContent).toBe('Alt+Shift+/');
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'u', code: 'KeyU', bubbles: true }));
+    expect(app.store.getState().units).toBe('imperial');
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'f', code: 'KeyF', bubbles: true }));
+    expect(document.getElementById('app-shell')?.classList.contains('is-map-fullscreen')).toBe(false);
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: '/', code: 'Slash', bubbles: true }));
+    expect(document.activeElement).not.toBe(searchInput);
+
+    // Keyboard shortcut 'Alt+Shift+U' toggles units and updates all 9 persisted prefs
+    window.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'U', code: 'KeyU', altKey: true, shiftKey: true, bubbles: true })
+    );
     expect(app.store.getState().units).toBe('metric');
     const saved = JSON.parse(window.localStorage.getItem(PREFS_STORAGE_KEY) || '{}');
     expect(Object.keys(saved).sort()).toEqual([
@@ -847,18 +887,41 @@ describe('src/main.js app integration & keyboard shortcuts', () => {
     ]);
     expect(saved.units).toBe('metric');
 
-    // Keyboard shortcut 'f' toggles .is-map-fullscreen on #app-shell; 'Escape' exits
-    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'f', bubbles: true }));
+    // Keyboard shortcut 'Alt+Shift+F' toggles .is-map-fullscreen on #app-shell; 'Escape' exits
+    window.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'F', code: 'KeyF', altKey: true, shiftKey: true, bubbles: true })
+    );
     expect(document.getElementById('app-shell')?.classList.contains('is-map-fullscreen')).toBe(true);
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
     expect(document.getElementById('app-shell')?.classList.contains('is-map-fullscreen')).toBe(false);
 
-    // Typing 'u' inside search input must NOT toggle units
-    const searchInput = /** @type {HTMLInputElement} */ (
-      document.querySelector('[data-testid="location-search-input"]')
+    // Keyboard shortcut 'Alt+Shift+/' focuses search input
+    window.dispatchEvent(
+      new KeyboardEvent('keydown', { key: '?', code: 'Slash', altKey: true, shiftKey: true, bubbles: true })
     );
-    searchInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'u', bubbles: true }));
+    expect(document.activeElement).toBe(searchInput);
+
+    // Typing 'u' or 'Alt+Shift+U' inside search input must NOT toggle units
+    searchInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'u', code: 'KeyU', bubbles: true }));
+    searchInput.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'U', code: 'KeyU', altKey: true, shiftKey: true, bubbles: true })
+    );
     expect(app.store.getState().units).toBe('metric');
+
+    // ArrowLeft/ArrowRight inside #radar-map-canvas must NOT be prevented (Leaflet handles panning)
+    const mapCanvas = /** @type {HTMLElement} */ (document.getElementById('radar-map-canvas'));
+    const mapArrowLeft = new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true, cancelable: true });
+    mapCanvas.dispatchEvent(mapArrowLeft);
+    expect(mapArrowLeft.defaultPrevented).toBe(false);
+    const mapArrowRight = new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true });
+    mapCanvas.dispatchEvent(mapArrowRight);
+    expect(mapArrowRight.defaultPrevented).toBe(false);
+
+    // ArrowLeft/ArrowRight on sibling #radar-overlay-host still steps radar frames
+    const overlayHost = /** @type {HTMLElement} */ (document.getElementById('radar-overlay-host'));
+    const overlayArrowLeft = new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true, cancelable: true });
+    overlayHost.dispatchEvent(overlayArrowLeft);
+    expect(overlayArrowLeft.defaultPrevented).toBe(true);
 
     // Bidirectional Radar -> City sync
     app.selectRadarSite('KAMX');
