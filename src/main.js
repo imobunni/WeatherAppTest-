@@ -94,6 +94,119 @@ function sameLocation(a, b) {
 }
 
 /**
+ * Classify a station's live NWS operational status string.
+ * @param {LiveStationStatus | undefined} liveStatus
+ * @returns {'operational' | 'unavailable' | 'unknown'}
+ */
+function classifyLiveStationStatus(liveStatus) {
+  const raw = typeof liveStatus?.status === 'string' ? liveStatus.status.trim().toLowerCase() : '';
+  if (!raw) return 'unknown';
+  if (
+    raw === 'active' ||
+    raw === 'operate' ||
+    raw === 'operational' ||
+    raw === 'online' ||
+    raw === 'normal' ||
+    raw === 'ok'
+  ) {
+    return 'operational';
+  }
+  if (
+    raw.includes('down') ||
+    raw.includes('maint') ||
+    raw.includes('offline') ||
+    raw.includes('outage') ||
+    raw.includes('inactive') ||
+    raw.includes('inop') ||
+    raw.includes('standby') ||
+    raw.includes('decomm') ||
+    raw.includes('error') ||
+    raw.includes('fail')
+  ) {
+    return 'unavailable';
+  }
+  return 'unknown';
+}
+
+/**
+ * Pick the closest operational alternative radar station ID, excluding `currentSiteId`.
+ * Prefers operational sites in `liveStatuses`, skips down/maintenance sites when possible,
+ * and falls back to the closest non-current station if statuses are missing or all sites are down.
+ * @param {{
+ *   currentSiteId: string,
+ *   nearestStations: NexradStationWithDistance[],
+ *   stations: NexradStation[],
+ *   location: WeatherLocation,
+ *   liveStatuses: Map<string, LiveStationStatus>
+ * }} params
+ * @returns {string | null}
+ */
+function selectAlternativeRadarSite({
+  currentSiteId,
+  nearestStations,
+  stations,
+  location,
+  liveStatuses
+}) {
+  const currentUpper = typeof currentSiteId === 'string' ? currentSiteId.trim().toUpperCase() : '';
+
+  /**
+   * @param {NexradStation[]} candidateList
+   * @returns {{ operational: string | null, unknown: string | null, first: string | null }}
+   */
+  function scanCandidates(candidateList) {
+    /** @type {string | null} */
+    let operational = null;
+    /** @type {string | null} */
+    let unknown = null;
+    /** @type {string | null} */
+    let first = null;
+
+    for (const station of candidateList) {
+      if (!station?.id) continue;
+      if (station.id.toUpperCase() === currentUpper) continue;
+      if (first === null) {
+        first = station.id;
+      }
+      if (liveStatuses.size === 0) {
+        return { operational: null, unknown: first, first };
+      }
+      const statusInfo =
+        liveStatuses.get(station.id) ?? liveStatuses.get(station.id.toUpperCase());
+      const classification = classifyLiveStationStatus(statusInfo);
+      if (classification === 'operational') {
+        operational = station.id;
+        break;
+      }
+      if (classification === 'unknown' && unknown === null) {
+        unknown = station.id;
+      }
+    }
+
+    return { operational, unknown, first };
+  }
+
+  const nearestList = nearestStations.map((entry) => entry.station);
+  const nearestPick = scanCandidates(nearestList);
+  if (nearestPick.operational) {
+    return nearestPick.operational;
+  }
+  if (liveStatuses.size === 0 && nearestPick.first) {
+    return nearestPick.first;
+  }
+
+  if (stations.length > nearestList.length) {
+    const allNearest = findNearestStations(stations, location.lat, location.lon, stations.length).map(
+      (entry) => entry.station
+    );
+    const allPick = scanCandidates(allNearest);
+    return allPick.operational ?? allPick.unknown ?? allPick.first;
+  }
+
+  return nearestPick.unknown ?? nearestPick.first;
+}
+
+/**
  * Check if an error represents an intentional AbortController cancellation.
  * @param {unknown} err
  * @returns {boolean}
@@ -399,7 +512,16 @@ export function createApp(options = {}) {
     });
     statusBanner.update({
       ...state,
-      geolocationError
+      geolocationError,
+      canSwitchNearestRadar: Boolean(
+        selectAlternativeRadarSite({
+          currentSiteId: state.radarSiteId,
+          nearestStations,
+          stations,
+          location: state.location,
+          liveStatuses
+        })
+      )
     });
     siteButtons?.update({
       activeSiteId: state.radarSiteId,
@@ -1295,9 +1417,16 @@ export function createApp(options = {}) {
         void loadRadarSite(store.getState().radarSiteId);
       },
       onSwitchNearestRadar: () => {
-        const nearestId = nearestStations[0]?.station.id;
-        if (nearestId) {
-          selectRadarSite(nearestId);
+        const current = store.getState();
+        const nextSiteId = selectAlternativeRadarSite({
+          currentSiteId: current.radarSiteId,
+          nearestStations,
+          stations,
+          location: current.location,
+          liveStatuses
+        });
+        if (nextSiteId) {
+          selectRadarSite(nextSiteId);
         }
       },
       onDismissGeolocationError: () => {
@@ -1782,15 +1911,20 @@ export function createApp(options = {}) {
               });
             }
             liveStatuses = normalized;
-            siteButtons?.update({
-              activeSiteId: store.getState().radarSiteId,
-              location: store.getState().location,
-              nearestStations,
-              recentSiteIds: store.getState().recentSiteIds,
-              autoSync: store.getState().autoSync,
-              units: store.getState().units,
-              liveStatuses
-            });
+            const latestState = store.getState();
+            if (latestState.radarError) {
+              syncAllViews(latestState);
+            } else {
+              siteButtons?.update({
+                activeSiteId: latestState.radarSiteId,
+                location: latestState.location,
+                nearestStations,
+                recentSiteIds: latestState.recentSiteIds,
+                autoSync: latestState.autoSync,
+                units: latestState.units,
+                liveStatuses
+              });
+            }
           })
           .catch(() => {});
 

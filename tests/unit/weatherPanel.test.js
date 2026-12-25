@@ -700,5 +700,44 @@ describe('Weather UI Modules (weatherPanel, searchHeader, statusBanner)', () => 
 
       ctrl.destroy();
     });
+
+    it('hides the switch-nearest-radar button when canSwitchNearestRadar is false while keeping Retry', () => {
+      const bannerHost = document.createElement('div');
+      const radarHost = document.createElement('div');
+      document.body.append(bannerHost, radarHost);
+
+      const onRetryRadar = vi.fn();
+      const onSwitchNearestRadar = vi.fn();
+
+      const ctrl = createStatusBannerController(
+        { bannerHostEl: bannerHost, radarStatusHostEl: radarHost },
+        { onRetryWeather: vi.fn(), onRetryRadar, onSwitchNearestRadar }
+      );
+
+      const state = createInitialState({ hash: '' });
+      state.radarError = 'S3 503';
+
+      ctrl.update({ ...state, canSwitchNearestRadar: false });
+      const buttonsWhenFalse = Array.from(
+        radarHost.querySelectorAll('[data-testid="radar-error-banner"] button')
+      );
+      expect(buttonsWhenFalse.map((btn) => btn.textContent)).toEqual(['Retry']);
+      /** @type {HTMLButtonElement} */ (buttonsWhenFalse[0]).click();
+      expect(onRetryRadar).toHaveBeenCalledTimes(1);
+      expect(onSwitchNearestRadar).not.toHaveBeenCalled();
+
+      ctrl.update({ ...state, canSwitchNearestRadar: true });
+      const buttonsWhenTrue = Array.from(
+        radarHost.querySelectorAll('[data-testid="radar-error-banner"] button')
+      );
+      expect(buttonsWhenTrue.map((btn) => btn.textContent)).toEqual([
+        'Retry',
+        'Switch to nearest active site'
+      ]);
+      /** @type {HTMLButtonElement} */ (buttonsWhenTrue[1]).click();
+      expect(onSwitchNearestRadar).toHaveBeenCalledTimes(1);
+
+      ctrl.destroy();
+    });
   });
 });

@@ -22,7 +22,7 @@ import { createUiIcon } from './icons.js';
  * }} targets
  * @param {StatusBannerCallbacks} callbacks
  * @returns {{
- *   update: (state: AppState & { geolocationError?: string | null }) => void,
+ *   update: (state: AppState & { geolocationError?: string | null, canSwitchNearestRadar?: boolean }) => void,
  *   showWeatherSkeleton: (containerEl: HTMLElement) => void,
  *   destroy: () => void
  * }}
@@ -49,7 +49,7 @@ export function createStatusBannerController(targets, callbacks) {
 
   /**
    * Render fault-isolated global and radar status banners.
-   * @param {AppState & { geolocationError?: string | null }} state
+   * @param {AppState & { geolocationError?: string | null, canSwitchNearestRadar?: boolean }} state
    */
   function update(state) {
     clear(bannerHostEl);
@@ -176,7 +176,7 @@ export function createStatusBannerController(targets, callbacks) {
               },
               'Retry'
             ),
-            callbacks.onSwitchNearestRadar
+            callbacks.onSwitchNearestRadar && state.canSwitchNearestRadar !== false
               ? el(
                   'button',
                   {

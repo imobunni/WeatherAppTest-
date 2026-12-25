@@ -1495,4 +1495,392 @@ describe('src/main.js app integration & keyboard shortcuts', () => {
 
     app.destroy();
   });
+
+  it('switches from failing KTLX to active KFDR and requests KFDR scans on radar error', async () => {
+    const stations = [
+      {
+        id: 'KTLX',
+        name: 'Oklahoma City',
+        state: 'OK',
+        county: 'Oklahoma',
+        lat: 35.3331,
+        lon: -97.2778,
+        elevM: 370,
+        type: 'WSR-88D',
+        region: 'CONUS'
+      },
+      {
+        id: 'KFDR',
+        name: 'Frederick',
+        state: 'OK',
+        county: 'Tillman',
+        lat: 34.3622,
+        lon: -98.9764,
+        elevM: 386,
+        type: 'WSR-88D',
+        region: 'CONUS'
+      }
+    ];
+    const synthKfdr = buildSyntheticSplitCutVolume('KFDR');
+    /** @type {string[]} */
+    const requestedSites = [];
+
+    const app = createApp({
+      leaflet: RealLeaflet,
+      workerBridge: createRadarWorkerBridge({ useWorker: false }),
+      loadStationsFn: async () => /** @type {any} */ (stations),
+      fetchLiveRadarStatusesFn: async () =>
+        new Map([
+          ['KTLX', { status: 'down', vcp: null, lastReceived: null }],
+          ['KFDR', { status: 'active', vcp: 215, lastReceived: '2026-12-24T12:00:00Z' }]
+        ]),
+      fetchWeatherForecastFn: async () => {
+        throw new Error('Weather offline');
+      },
+      fetchAirQualityFn: async () => {
+        throw new Error('AQ offline');
+      },
+      listRecentScansFn: async (icao) => {
+        requestedSites.push(icao);
+        if (icao === 'KTLX') {
+          throw new Error('KTLX unavailable');
+        }
+        return [
+          {
+            key: `2026/12/24/${icao}/${icao}20261224_120000_V06`,
+            url: `https://unidata-nexrad-level2.s3.amazonaws.com/2026/12/24/${icao}/${icao}20261224_120000_V06`,
+            icao,
+            size: synthKfdr.fullBytes.byteLength,
+            lastModifiedIso: '2026-12-24T12:01:00Z',
+            scanTimeMs: Date.UTC(2026, 11, 24, 12, 0, 0)
+          }
+        ];
+      },
+      fetchScanRangeFn: async (_scan, start, end) => synthKfdr.fullBytes.subarray(start, end + 1)
+    });
+
+    await app.stationsReady;
+    await vi.waitFor(() => {
+      expect(app.store.getState().radarError).toContain('KTLX unavailable');
+    });
+
+    const switchBtn = /** @type {HTMLButtonElement | undefined} */ (
+      Array.from(document.querySelectorAll('[data-testid="radar-error-banner"] button')).find(
+        (btn) => btn.textContent === 'Switch to nearest active site'
+      )
+    );
+    expect(switchBtn).toBeDefined();
+    switchBtn?.click();
+
+    await vi.waitFor(() => {
+      expect(app.store.getState().radarSiteId).toBe('KFDR');
+      expect(app.store.getState().radarError).toBeNull();
+    });
+    expect(requestedSites).toEqual(['KTLX', 'KFDR']);
+    app.destroy();
+  });
+
+  it('skips multiple down/maintenance stations and switches to nearest Operate site', async () => {
+    const stations = [
+      {
+        id: 'KTLX',
+        name: 'Oklahoma City',
+        state: 'OK',
+        county: 'Oklahoma',
+        lat: 35.3331,
+        lon: -97.2778,
+        elevM: 370,
+        type: 'WSR-88D',
+        region: 'CONUS'
+      },
+      {
+        id: 'KVNX',
+        name: 'Vance AFB',
+        state: 'OK',
+        county: 'Garfield',
+        lat: 36.7406,
+        lon: -98.1278,
+        elevM: 369,
+        type: 'WSR-88D',
+        region: 'CONUS'
+      },
+      {
+        id: 'KINX',
+        name: 'Tulsa',
+        state: 'OK',
+        county: 'Rogers',
+        lat: 36.175,
+        lon: -95.5644,
+        elevM: 204,
+        type: 'WSR-88D',
+        region: 'CONUS'
+      },
+      {
+        id: 'KFDR',
+        name: 'Frederick',
+        state: 'OK',
+        county: 'Tillman',
+        lat: 34.3622,
+        lon: -98.9764,
+        elevM: 386,
+        type: 'WSR-88D',
+        region: 'CONUS'
+      }
+    ];
+    const synthKfdr = buildSyntheticSplitCutVolume('KFDR');
+    /** @type {string[]} */
+    const requestedSites = [];
+
+    const app = createApp({
+      leaflet: RealLeaflet,
+      workerBridge: createRadarWorkerBridge({ useWorker: false }),
+      loadStationsFn: async () => /** @type {any} */ (stations),
+      fetchLiveRadarStatusesFn: async () =>
+        new Map([
+          ['KTLX', { status: 'down', vcp: null, lastReceived: null }],
+          ['KVNX', { status: 'Maintenance', vcp: null, lastReceived: null }],
+          ['KINX', { status: 'down', vcp: null, lastReceived: null }],
+          ['KFDR', { status: 'Operate', vcp: 215, lastReceived: '2026-12-24T12:00:00Z' }]
+        ]),
+      fetchWeatherForecastFn: async () => {
+        throw new Error('Weather offline');
+      },
+      fetchAirQualityFn: async () => {
+        throw new Error('AQ offline');
+      },
+      listRecentScansFn: async (icao) => {
+        requestedSites.push(icao);
+        if (icao === 'KTLX') {
+          throw new Error('KTLX unavailable');
+        }
+        return [
+          {
+            key: `2026/12/24/${icao}/${icao}20261224_120000_V06`,
+            url: `https://unidata-nexrad-level2.s3.amazonaws.com/2026/12/24/${icao}/${icao}20261224_120000_V06`,
+            icao,
+            size: synthKfdr.fullBytes.byteLength,
+            lastModifiedIso: '2026-12-24T12:01:00Z',
+            scanTimeMs: Date.UTC(2026, 11, 24, 12, 0, 0)
+          }
+        ];
+      },
+      fetchScanRangeFn: async (_scan, start, end) => synthKfdr.fullBytes.subarray(start, end + 1)
+    });
+
+    await app.stationsReady;
+    await vi.waitFor(() => {
+      expect(app.store.getState().radarError).toContain('KTLX unavailable');
+    });
+    // Allow non-blocking liveStatuses promise to settle
+    await Promise.resolve();
+    await Promise.resolve();
+
+    const switchBtn = /** @type {HTMLButtonElement | undefined} */ (
+      Array.from(document.querySelectorAll('[data-testid="radar-error-banner"] button')).find(
+        (btn) => btn.textContent === 'Switch to nearest active site'
+      )
+    );
+    expect(switchBtn).toBeDefined();
+    switchBtn?.click();
+
+    await vi.waitFor(() => {
+      expect(app.store.getState().radarSiteId).toBe('KFDR');
+      expect(app.store.getState().radarError).toBeNull();
+    });
+    expect(requestedSites).toEqual(['KTLX', 'KFDR']);
+    app.destroy();
+  });
+
+  it('falls back to nearestStations[1] when liveStatuses is empty or all nearby sites are marked down, and hides switch button for single-station catalog', async () => {
+    const stations = [
+      {
+        id: 'KTLX',
+        name: 'Oklahoma City',
+        state: 'OK',
+        county: 'Oklahoma',
+        lat: 35.3331,
+        lon: -97.2778,
+        elevM: 370,
+        type: 'WSR-88D',
+        region: 'CONUS'
+      },
+      {
+        id: 'KVNX',
+        name: 'Vance AFB',
+        state: 'OK',
+        county: 'Garfield',
+        lat: 36.7406,
+        lon: -98.1278,
+        elevM: 369,
+        type: 'WSR-88D',
+        region: 'CONUS'
+      },
+      {
+        id: 'KFDR',
+        name: 'Frederick',
+        state: 'OK',
+        county: 'Tillman',
+        lat: 34.3622,
+        lon: -98.9764,
+        elevM: 386,
+        type: 'WSR-88D',
+        region: 'CONUS'
+      }
+    ];
+    const synthKvnx = buildSyntheticSplitCutVolume('KVNX');
+
+    // Empty liveStatuses -> falls back to nearestStations[1] (KVNX)
+    {
+      /** @type {string[]} */
+      const requestedSites = [];
+      const app = createApp({
+        leaflet: RealLeaflet,
+        workerBridge: createRadarWorkerBridge({ useWorker: false }),
+        loadStationsFn: async () => /** @type {any} */ (stations),
+        fetchLiveRadarStatusesFn: async () => new Map(),
+        fetchWeatherForecastFn: async () => {
+          throw new Error('Weather offline');
+        },
+        fetchAirQualityFn: async () => {
+          throw new Error('AQ offline');
+        },
+        listRecentScansFn: async (icao) => {
+          requestedSites.push(icao);
+          if (icao === 'KTLX') {
+            throw new Error('KTLX unavailable');
+          }
+          return [
+            {
+              key: `2026/12/24/${icao}/${icao}20261224_120000_V06`,
+              url: `https://unidata-nexrad-level2.s3.amazonaws.com/2026/12/24/${icao}/${icao}20261224_120000_V06`,
+              icao,
+              size: synthKvnx.fullBytes.byteLength,
+              lastModifiedIso: '2026-12-24T12:01:00Z',
+              scanTimeMs: Date.UTC(2026, 11, 24, 12, 0, 0)
+            }
+          ];
+        },
+        fetchScanRangeFn: async (_scan, start, end) => synthKvnx.fullBytes.subarray(start, end + 1)
+      });
+
+      await app.stationsReady;
+      await vi.waitFor(() => {
+        expect(app.store.getState().radarError).toContain('KTLX unavailable');
+      });
+
+      const switchBtn = /** @type {HTMLButtonElement | undefined} */ (
+        Array.from(document.querySelectorAll('[data-testid="radar-error-banner"] button')).find(
+          (btn) => btn.textContent === 'Switch to nearest active site'
+        )
+      );
+      expect(switchBtn).toBeDefined();
+      switchBtn?.click();
+
+      await vi.waitFor(() => {
+        expect(app.store.getState().radarSiteId).toBe('KVNX');
+        expect(app.store.getState().radarError).toBeNull();
+      });
+      expect(requestedSites).toEqual(['KTLX', 'KVNX']);
+      app.destroy();
+    }
+
+    // Reset hash between sub-cases
+    window.location.hash = '';
+
+    // All nearby stations marked down -> still falls back to closest non-current station (KVNX)
+    {
+      /** @type {string[]} */
+      const requestedSites = [];
+      const app = createApp({
+        leaflet: RealLeaflet,
+        workerBridge: createRadarWorkerBridge({ useWorker: false }),
+        loadStationsFn: async () => /** @type {any} */ (stations),
+        fetchLiveRadarStatusesFn: async () =>
+          new Map([
+            ['KTLX', { status: 'down', vcp: null, lastReceived: null }],
+            ['KVNX', { status: 'down', vcp: null, lastReceived: null }],
+            ['KFDR', { status: 'maintenance', vcp: null, lastReceived: null }]
+          ]),
+        fetchWeatherForecastFn: async () => {
+          throw new Error('Weather offline');
+        },
+        fetchAirQualityFn: async () => {
+          throw new Error('AQ offline');
+        },
+        listRecentScansFn: async (icao) => {
+          requestedSites.push(icao);
+          if (icao === 'KTLX') {
+            throw new Error('KTLX unavailable');
+          }
+          return [
+            {
+              key: `2026/12/24/${icao}/${icao}20261224_120000_V06`,
+              url: `https://unidata-nexrad-level2.s3.amazonaws.com/2026/12/24/${icao}/${icao}20261224_120000_V06`,
+              icao,
+              size: synthKvnx.fullBytes.byteLength,
+              lastModifiedIso: '2026-12-24T12:01:00Z',
+              scanTimeMs: Date.UTC(2026, 11, 24, 12, 0, 0)
+            }
+          ];
+        },
+        fetchScanRangeFn: async (_scan, start, end) => synthKvnx.fullBytes.subarray(start, end + 1)
+      });
+
+      await app.stationsReady;
+      await vi.waitFor(() => {
+        expect(app.store.getState().radarError).toContain('KTLX unavailable');
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+
+      const switchBtn = /** @type {HTMLButtonElement | undefined} */ (
+        Array.from(document.querySelectorAll('[data-testid="radar-error-banner"] button')).find(
+          (btn) => btn.textContent === 'Switch to nearest active site'
+        )
+      );
+      expect(switchBtn).toBeDefined();
+      switchBtn?.click();
+
+      await vi.waitFor(() => {
+        expect(app.store.getState().radarSiteId).toBe('KVNX');
+        expect(app.store.getState().radarError).toBeNull();
+      });
+      expect(requestedSites).toEqual(['KTLX', 'KVNX']);
+      app.destroy();
+    }
+
+    // Reset hash between sub-cases
+    window.location.hash = '';
+
+    // Single-station catalog -> hides switch button, leaves Retry
+    {
+      const app = createApp({
+        leaflet: RealLeaflet,
+        workerBridge: createRadarWorkerBridge({ useWorker: false }),
+        loadStationsFn: async () => /** @type {any} */ ([stations[0]]),
+        fetchLiveRadarStatusesFn: async () => new Map(),
+        fetchWeatherForecastFn: async () => {
+          throw new Error('Weather offline');
+        },
+        fetchAirQualityFn: async () => {
+          throw new Error('AQ offline');
+        },
+        listRecentScansFn: async () => {
+          throw new Error('KTLX unavailable');
+        },
+        fetchScanRangeFn: async () => new Uint8Array(0)
+      });
+
+      await app.stationsReady;
+      await vi.waitFor(() => {
+        expect(app.store.getState().radarError).toContain('KTLX unavailable');
+      });
+
+      const bannerButtons = Array.from(
+        document.querySelectorAll('[data-testid="radar-error-banner"] button')
+      ).map((btn) => btn.textContent);
+      expect(bannerButtons).toEqual(['Retry']);
+      app.destroy();
+    }
+  });
 });
