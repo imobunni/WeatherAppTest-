@@ -576,6 +576,7 @@ export function createRadarMap(containerEl, options = {}) {
   function createCityPinElement(location) {
     const pinEl = document.createElement('div');
     pinEl.className = 'radar-city-pin';
+    pinEl.setAttribute('role', 'img');
     const labelText = location.name
       ? `Weather location: ${location.name}`
       : 'Weather location';

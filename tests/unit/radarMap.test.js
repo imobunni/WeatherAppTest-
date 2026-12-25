@@ -214,6 +214,8 @@ describe('src/map/radarMap.js (real vendor/leaflet in jsdom)', () => {
 
     controller.setCityMarker({ ...OKC_LOCATION, name: 'Norman', lat: 35.2226, lon: -97.4395 });
     const pin = container.querySelector('.radar-city-pin');
+    expect(pin?.getAttribute('role')).toBe('img');
+    expect(pin?.getAttribute('aria-label')).toBe('Weather location: Norman');
     expect(pin?.getAttribute('title')).toBe('Norman');
     expect(container.querySelectorAll('.radar-city-pin').length).toBe(1);
 

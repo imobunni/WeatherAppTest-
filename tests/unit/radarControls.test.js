@@ -275,4 +275,69 @@ describe('src/ui/radarControls.js', () => {
 
     controls.destroy();
   });
+
+  it('exposes WCAG-compliant speed label, slider aria-valuetext, and drawer aria-controls', () => {
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const controls = createRadarControls(host, makeCallbacks());
+
+    const speedBtn = /** @type {HTMLButtonElement} */ (host.querySelector('[data-testid="radar-speed-btn"]'));
+    const frameSlider = /** @type {HTMLInputElement} */ (host.querySelector('[data-testid="radar-frame-slider"]'));
+    const opacitySlider = /** @type {HTMLInputElement} */ (host.querySelector('[data-testid="radar-opacity-slider"]'));
+    const drawerToggleBtn = /** @type {HTMLButtonElement} */ (host.querySelector('[data-testid="radar-hud-drawer-btn"]'));
+    const collapsibleEl = host.querySelector('.radar-controls-collapsible');
+
+    // Initial render defaults
+    expect(speedBtn.textContent).toBe('1×');
+    expect(speedBtn.getAttribute('aria-label')).toBe('1× playback speed');
+    expect(frameSlider.getAttribute('aria-valuetext')).toBe('No frames');
+    expect(opacitySlider.getAttribute('aria-valuetext')).toBe('80%');
+    expect(collapsibleEl?.id).toBe('radar-controls-drawer');
+    expect(drawerToggleBtn.getAttribute('aria-controls')).toBe('radar-controls-drawer');
+    expect(drawerToggleBtn.getAttribute('aria-expanded')).toBe('false');
+
+    // Drawer toggle updates aria-expanded
+    drawerToggleBtn.click();
+    expect(drawerToggleBtn.getAttribute('aria-expanded')).toBe('true');
+    drawerToggleBtn.click();
+    expect(drawerToggleBtn.getAttribute('aria-expanded')).toBe('false');
+
+    // Update with frame timestamps, speed multiplier, and opacity
+    const t0 = Date.UTC(2026, 11, 24, 14, 15, 0);
+    const t1 = Date.UTC(2026, 11, 24, 14, 20, 0);
+    const t2 = Date.UTC(2026, 11, 24, 14, 25, 0);
+    controls.update(
+      makeRadarState({
+        speedMultiplier: 2,
+        frameIndex: 2,
+        frameCount: 3,
+        frameTimesMs: [t0, t1, t2],
+        timezone: undefined,
+        opacity: 0.65
+      })
+    );
+
+    expect(speedBtn.textContent).toBe('2×');
+    expect(speedBtn.getAttribute('aria-label')).toBe('2× playback speed');
+    expect(frameSlider.getAttribute('aria-valuetext')).toBe('Frame 3 of 3, 14:25 UTC');
+    expect(opacitySlider.getAttribute('aria-valuetext')).toBe('65%');
+
+    // Scrubbing updates aria-valuetext immediately on input
+    frameSlider.value = '0';
+    frameSlider.dispatchEvent(new Event('input', { bubbles: true }));
+    expect(frameSlider.getAttribute('aria-valuetext')).toBe('Frame 1 of 3, 14:15 UTC');
+
+    opacitySlider.value = '50';
+    opacitySlider.dispatchEvent(new Event('input', { bubbles: true }));
+    expect(opacitySlider.getAttribute('aria-valuetext')).toBe('50%');
+
+    // Zero frames announces "No frames" and missing timestamps omits timestamp suffix
+    controls.update(makeRadarState({ frameIndex: 0, frameCount: 0, frameTimesMs: [] }));
+    expect(frameSlider.getAttribute('aria-valuetext')).toBe('No frames');
+
+    controls.update(makeRadarState({ frameIndex: 1, frameCount: 4, frameTimesMs: undefined }));
+    expect(frameSlider.getAttribute('aria-valuetext')).toBe('Frame 2 of 4');
+
+    controls.destroy();
+  });
 });
