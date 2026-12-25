@@ -704,4 +704,244 @@ describe('src/map/radarMap.js (Blob URL lifecycle, race guards, fallbacks, reduc
 
     controller.destroy();
   });
+
+  it('reuses cached Blob URLs across repeated playback ticks without re-encoding or revoking', () => {
+    const { mockL, overlays } = createMockLeaflet();
+    const putImageData = vi.fn();
+    const createImageData = vi.fn((w, h) => ({
+      width: w,
+      height: h,
+      data: new Uint8ClampedArray(w * h * 4)
+    }));
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(
+      /** @type {any} */ ({ createImageData, putImageData })
+    );
+
+    const toBlob = vi.fn((cb) => {
+      cb(new Blob(['png']));
+    });
+    Object.defineProperty(HTMLCanvasElement.prototype, 'toBlob', {
+      configurable: true,
+      value: toBlob
+    });
+
+    let seq = 0;
+    const createdUrls = [];
+    const revokedUrls = [];
+    URL.createObjectURL = vi.fn(() => {
+      const url = `blob:loop-${++seq}`;
+      createdUrls.push(url);
+      return url;
+    });
+    URL.revokeObjectURL = vi.fn((url) => revokedUrls.push(url));
+
+    const controller = createRadarMap(document.createElement('div'), {
+      leaflet: /** @type {any} */ (mockL)
+    });
+
+    const frames = Array.from({ length: 6 }, (_, i) => ({
+      sweep: makeSweep(4, 4, [i * 30, 100, 200, 255]),
+      cacheKey: `1|scan-${i}|REF|1|0`
+    }));
+
+    // 5 full cycles of 6 frames = 30 playback ticks
+    for (let cycle = 0; cycle < 5; cycle++) {
+      for (let i = 0; i < frames.length; i++) {
+        const opacity = cycle === 4 && i === 2 ? 0.55 : 0.8;
+        controller.setRadarOverlay(frames[i].sweep, opacity, {
+          cacheKey: frames[i].cacheKey
+        });
+        expect(overlays[0]._url).toBe(`blob:loop-${i + 1}`);
+        if (cycle === 4 && i === 2) {
+          expect(overlays[0].setOpacity).toHaveBeenLastCalledWith(0.55);
+        }
+      }
+    }
+
+    expect(createImageData).toHaveBeenCalledTimes(6);
+    expect(putImageData).toHaveBeenCalledTimes(6);
+    expect(toBlob).toHaveBeenCalledTimes(6);
+    expect(createdUrls).toHaveLength(6);
+    expect(revokedUrls).toEqual([]);
+
+    controller.destroy();
+    expect(revokedUrls.sort()).toEqual(createdUrls.sort());
+  });
+
+  it('evicts the least-recently-used cached Blob URL beyond 8 entries and protects activeBlobUrl until load', () => {
+    const { mockL, overlays } = createMockLeaflet();
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(
+      /** @type {any} */ ({
+        createImageData: (w, h) => ({ data: new Uint8ClampedArray(w * h * 4) }),
+        putImageData: vi.fn()
+      })
+    );
+    Object.defineProperty(HTMLCanvasElement.prototype, 'toBlob', {
+      configurable: true,
+      value: vi.fn((cb) => cb(new Blob(['png'])))
+    });
+
+    let seq = 0;
+    const revokedUrls = [];
+    URL.createObjectURL = vi.fn(() => `blob:lru-${++seq}`);
+    URL.revokeObjectURL = vi.fn((url) => revokedUrls.push(url));
+
+    const controller = createRadarMap(document.createElement('div'), {
+      leaflet: /** @type {any} */ (mockL)
+    });
+
+    // Populate 8 entries: blob:lru-1 .. blob:lru-8
+    for (let i = 1; i <= 8; i++) {
+      controller.setRadarOverlay(makeSweep(4, 4), 0.8, { cacheKey: `k-${i}` });
+    }
+    expect(revokedUrls).toEqual([]);
+
+    // Touch k-1 so k-2 becomes the oldest entry
+    controller.setRadarOverlay(makeSweep(4, 4), 0.8, { cacheKey: 'k-1' });
+    expect(overlays[0]._url).toBe('blob:lru-1');
+
+    // Insert k-9 -> evicts k-2 (not active) and revokes blob:lru-2 immediately
+    controller.setRadarOverlay(makeSweep(4, 4), 0.8, { cacheKey: 'k-9' });
+    expect(revokedUrls).toEqual(['blob:lru-2']);
+    expect(overlays[0]._url).toBe('blob:lru-9');
+
+    // Insert k-10 -> evicts k-3 (next oldest) and revokes blob:lru-3 immediately
+    controller.setRadarOverlay(makeSweep(4, 4), 0.8, { cacheKey: 'k-10' });
+    expect(revokedUrls).toEqual(['blob:lru-2', 'blob:lru-3']);
+
+    // Verify k-1 is still cached (no new blob created)
+    const seqBefore = seq;
+    controller.setRadarOverlay(makeSweep(4, 4), 0.8, { cacheKey: 'k-1' });
+    expect(seq).toBe(seqBefore);
+    expect(overlays[0]._url).toBe('blob:lru-1');
+
+    controller.destroy();
+  });
+
+  it('revokes stale in-flight toBlob results immediately and skips caching after clearRadarOverlayCache', () => {
+    const { mockL, overlays } = createMockLeaflet();
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(
+      /** @type {any} */ ({
+        createImageData: (w, h) => ({ data: new Uint8ClampedArray(w * h * 4) }),
+        putImageData: vi.fn()
+      })
+    );
+
+    /** @type {Array<(blob: Blob) => void>} */
+    const blobCallbacks = [];
+    Object.defineProperty(HTMLCanvasElement.prototype, 'toBlob', {
+      configurable: true,
+      value: vi.fn((cb) => blobCallbacks.push(cb))
+    });
+
+    let seq = 0;
+    const revokedUrls = [];
+    URL.createObjectURL = vi.fn(() => `blob:stale-${++seq}`);
+    URL.revokeObjectURL = vi.fn((url) => revokedUrls.push(url));
+
+    const controller = createRadarMap(document.createElement('div'), {
+      leaflet: /** @type {any} */ (mockL)
+    });
+
+    // Start encoding frame A
+    controller.setRadarOverlay(makeSweep(4, 4), 0.8, { cacheKey: 'gen1|A' });
+    // Invalidate cache before toBlob resolves
+    controller.clearRadarOverlayCache();
+
+    // Stale toBlob finishes after cache invalidation
+    blobCallbacks[0](new Blob(['stale-A']));
+    expect(revokedUrls).toEqual(['blob:stale-1']);
+    expect(overlays).toHaveLength(0);
+
+    // Calling again with same key must miss cache and encode fresh
+    controller.setRadarOverlay(makeSweep(4, 4), 0.8, { cacheKey: 'gen1|A' });
+    expect(blobCallbacks).toHaveLength(2);
+    blobCallbacks[1](new Blob(['fresh-A']));
+    expect(overlays).toHaveLength(1);
+    expect(overlays[0]._url).toBe('blob:stale-2');
+
+    controller.destroy();
+    expect(revokedUrls).toEqual(['blob:stale-1', 'blob:stale-2']);
+  });
+
+  it('keeps activeBlobUrl live across clearRadarOverlayCache until replacement loads, then revokes it', () => {
+    const { mockL, overlays } = createMockLeaflet();
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(
+      /** @type {any} */ ({
+        createImageData: (w, h) => ({ data: new Uint8ClampedArray(w * h * 4) }),
+        putImageData: vi.fn()
+      })
+    );
+    Object.defineProperty(HTMLCanvasElement.prototype, 'toBlob', {
+      configurable: true,
+      value: vi.fn((cb) => cb(new Blob(['png'])))
+    });
+
+    let seq = 0;
+    const revokedUrls = [];
+    URL.createObjectURL = vi.fn(() => `blob:inv-${++seq}`);
+    URL.revokeObjectURL = vi.fn((url) => revokedUrls.push(url));
+
+    const controller = createRadarMap(document.createElement('div'), {
+      leaflet: /** @type {any} */ (mockL)
+    });
+
+    controller.setRadarOverlay(makeSweep(4, 4), 0.8, { cacheKey: 'g1|f1' });
+    controller.setRadarOverlay(makeSweep(4, 4), 0.8, { cacheKey: 'g1|f2' });
+    controller.setRadarOverlay(makeSweep(4, 4), 0.8, { cacheKey: 'g1|f3' });
+    expect(overlays[0]._url).toBe('blob:inv-3');
+    expect(revokedUrls).toEqual([]);
+
+    // Invalidate cache: non-active cached URLs revoked immediately, active URL stays live
+    controller.clearRadarOverlayCache();
+    expect(revokedUrls).toEqual(['blob:inv-1', 'blob:inv-2']);
+    expect(overlays[0]._url).toBe('blob:inv-3');
+
+    // Replacement frame arrives: active URL still not revoked until load completes
+    controller.setRadarOverlay(makeSweep(4, 4), 0.8, { cacheKey: 'g2|f1' });
+    expect(overlays[0]._url).toBe('blob:inv-4');
+    expect(revokedUrls).toEqual(['blob:inv-1', 'blob:inv-2']);
+
+    // Load completes -> previous active URL is now revoked
+    overlays[0].emit('load');
+    expect(revokedUrls).toEqual(['blob:inv-1', 'blob:inv-2', 'blob:inv-3']);
+
+    // clearRadarOverlay revokes remaining cached & active URLs
+    controller.clearRadarOverlay();
+    expect(revokedUrls).toEqual(['blob:inv-1', 'blob:inv-2', 'blob:inv-3', 'blob:inv-4']);
+
+    controller.destroy();
+  });
+
+  it('caches toDataURL fallback results by cacheKey when toBlob is unavailable', () => {
+    const { mockL, overlays } = createMockLeaflet();
+    const putImageData = vi.fn();
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(
+      /** @type {any} */ ({
+        createImageData: (w, h) => ({ data: new Uint8ClampedArray(w * h * 4) }),
+        putImageData
+      })
+    );
+    Object.defineProperty(HTMLCanvasElement.prototype, 'toBlob', {
+      configurable: true,
+      value: undefined
+    });
+    const toDataURL = vi
+      .spyOn(HTMLCanvasElement.prototype, 'toDataURL')
+      .mockReturnValue('data:image/png;base64,CACHEDDATA');
+
+    const controller = createRadarMap(document.createElement('div'), {
+      leaflet: /** @type {any} */ (mockL)
+    });
+
+    controller.setRadarOverlay(makeSweep(4, 4), 0.7, { cacheKey: 'fallback-1' });
+    controller.setRadarOverlay(makeSweep(4, 4), 0.9, { cacheKey: 'fallback-1' });
+
+    expect(putImageData).toHaveBeenCalledTimes(1);
+    expect(toDataURL).toHaveBeenCalledTimes(1);
+    expect(overlays[0]._url).toBe('data:image/png;base64,CACHEDDATA');
+    expect(overlays[0].setOpacity).toHaveBeenLastCalledWith(0.9);
+
+    controller.destroy();
+  });
 });

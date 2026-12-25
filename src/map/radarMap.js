@@ -15,6 +15,7 @@ const RANGE_RING_NM = [50, 100, 150];
 const DEFAULT_CENTER = /** @type {[number, number]} */ ([35.4676, -97.5164]);
 const FALLBACK_TRANSPARENT_PNG =
   'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=';
+const OVERLAY_URL_CACHE_MAX = 8;
 
 /**
  * Resolve Leaflet from injected options or global window.L without bare-specifier imports.
@@ -112,10 +113,14 @@ function isReducedMotionPreferred() {
  * @property {number} [zoom]
  * @property {typeof L} [leaflet]
  *
+ * @typedef {Object} SetRadarOverlayOptions
+ * @property {string} [cacheKey]
+ *
  * @typedef {Object} RadarMapController
  * @property {(style: BasemapStyle) => void} setBasemap
- * @property {(rasterizedSweep: RasterizedSweep | null, opacity?: number) => void} setRadarOverlay
+ * @property {(rasterizedSweep: RasterizedSweep | null, opacity?: number, options?: SetRadarOverlayOptions) => void} setRadarOverlay
  * @property {() => void} clearRadarOverlay
+ * @property {() => void} clearRadarOverlayCache
  * @property {(opacity: number) => void} setOpacity
  * @property {(visible: boolean, station: NexradStation | null) => void} setRangeRingsVisible
  * @property {(location: WeatherLocation | null) => void} setCityMarker
@@ -199,6 +204,11 @@ export function createRadarMap(containerEl, options = {}) {
   const trackedBlobUrls = new Set();
   /** @type {Set<string>} */
   const pendingRevokeUrls = new Set();
+  /** @type {Map<string, { url: string, isBlobUrl: boolean }>} */
+  const overlayUrlCache = new Map();
+  /** @type {Set<string>} */
+  const cachedBlobUrls = new Set();
+  let overlayCacheGeneration = 0;
   /** @type {(() => void) | null} */
   let cancelPendingListeners = null;
 
@@ -278,6 +288,43 @@ export function createRadarMap(containerEl, options = {}) {
   }
 
   /**
+   * Store an encoded overlay URL in the bounded LRU cache and evict oldest entries.
+   * @param {string} key
+   * @param {string} url
+   * @param {boolean} isBlobUrl
+   */
+  function cacheOverlayUrl(key, url, isBlobUrl) {
+    const existing = overlayUrlCache.get(key);
+    if (existing) {
+      overlayUrlCache.delete(key);
+      if (existing.isBlobUrl && existing.url !== url) {
+        cachedBlobUrls.delete(existing.url);
+        if (existing.url !== activeBlobUrl) {
+          revokeTrackedUrl(existing.url);
+        }
+      }
+    }
+
+    overlayUrlCache.set(key, { url, isBlobUrl });
+    if (isBlobUrl) {
+      cachedBlobUrls.add(url);
+    }
+
+    while (overlayUrlCache.size > OVERLAY_URL_CACHE_MAX) {
+      const oldestKey = overlayUrlCache.keys().next().value;
+      if (oldestKey === undefined) break;
+      const evicted = overlayUrlCache.get(oldestKey);
+      overlayUrlCache.delete(oldestKey);
+      if (evicted && evicted.isBlobUrl) {
+        cachedBlobUrls.delete(evicted.url);
+        if (evicted.url !== activeBlobUrl) {
+          revokeTrackedUrl(evicted.url);
+        }
+      }
+    }
+  }
+
+  /**
    * Apply a generated image URL to the radar overlay layer.
    * @param {string} url
    * @param {[[number, number], [number, number]]} bounds
@@ -292,6 +339,9 @@ export function createRadarMap(containerEl, options = {}) {
 
     const prevBlobUrl = activeBlobUrl;
     activeBlobUrl = isBlobUrl ? url : null;
+    const shouldRevokePrev = Boolean(
+      prevBlobUrl && prevBlobUrl !== url && !cachedBlobUrls.has(prevBlobUrl)
+    );
 
     if (!radarOverlay) {
       radarOverlay = leaflet
@@ -302,14 +352,14 @@ export function createRadarMap(containerEl, options = {}) {
           className: 'radar-sweep-image'
         })
         .addTo(map);
-      if (prevBlobUrl && prevBlobUrl !== url) {
-        scheduleRevokeOnOverlayLoad(radarOverlay, prevBlobUrl);
+      if (shouldRevokePrev) {
+        scheduleRevokeOnOverlayLoad(radarOverlay, /** @type {string} */ (prevBlobUrl));
       }
       return;
     }
 
-    if (prevBlobUrl && prevBlobUrl !== url) {
-      scheduleRevokeOnOverlayLoad(radarOverlay, prevBlobUrl);
+    if (shouldRevokePrev) {
+      scheduleRevokeOnOverlayLoad(radarOverlay, /** @type {string} */ (prevBlobUrl));
     }
     if (typeof radarOverlay.setOpacity === 'function') {
       radarOverlay.setOpacity(opacity);
@@ -366,10 +416,28 @@ export function createRadarMap(containerEl, options = {}) {
   }
 
   /**
+   * Invalidate cached overlay URLs and revoke all cached Blob URLs except the currently displayed one.
+   */
+  function clearRadarOverlayCache() {
+    overlayCacheGeneration += 1;
+    const cachedUrls = Array.from(cachedBlobUrls);
+    overlayUrlCache.clear();
+    cachedBlobUrls.clear();
+    for (const url of cachedUrls) {
+      if (url !== activeBlobUrl) {
+        revokeTrackedUrl(url);
+      }
+    }
+  }
+
+  /**
    * Remove active radar overlay and revoke all tracked Blob URLs.
    */
   function clearRadarOverlay() {
     overlayGeneration += 1;
+    overlayCacheGeneration += 1;
+    overlayUrlCache.clear();
+    cachedBlobUrls.clear();
     if (cancelPendingListeners) {
       cancelPendingListeners();
       cancelPendingListeners = null;
@@ -413,8 +481,9 @@ export function createRadarMap(containerEl, options = {}) {
    * Render a RasterizedSweep RGBA buffer into radarPane via reusable canvas & Blob URLs.
    * @param {RasterizedSweep | null} rasterizedSweep
    * @param {number} [opacity]
+   * @param {SetRadarOverlayOptions} [overlayOptions]
    */
-  function setRadarOverlay(rasterizedSweep, opacity = currentOpacity) {
+  function setRadarOverlay(rasterizedSweep, opacity = currentOpacity, overlayOptions) {
     if (destroyed) return;
     if (!rasterizedSweep || !isValidBounds(rasterizedSweep.bounds)) {
       clearRadarOverlay();
@@ -440,9 +509,26 @@ export function createRadarMap(containerEl, options = {}) {
 
     const validRgba = rgba;
     const validBounds = rasterizedSweep.bounds;
+    const cacheKey =
+      overlayOptions &&
+      typeof overlayOptions.cacheKey === 'string' &&
+      overlayOptions.cacheKey.length > 0
+        ? overlayOptions.cacheKey
+        : null;
 
     currentOpacity = clampOpacity(opacity);
     const gen = ++overlayGeneration;
+    const cacheGen = overlayCacheGeneration;
+
+    if (cacheKey) {
+      const cached = overlayUrlCache.get(cacheKey);
+      if (cached) {
+        overlayUrlCache.delete(cacheKey);
+        overlayUrlCache.set(cacheKey, cached);
+        applyOverlayUrl(cached.url, validBounds, currentOpacity, cached.isBlobUrl);
+        return;
+      }
+    }
 
     if (!offscreenCanvas) {
       offscreenCanvas = document.createElement('canvas');
@@ -473,25 +559,36 @@ export function createRadarMap(containerEl, options = {}) {
     if (canUseBlob) {
       offscreenCanvas.toBlob((blob) => {
         if (!blob) {
-          if (destroyed || gen !== overlayGeneration) return;
+          if (destroyed || gen !== overlayGeneration || cacheGen !== overlayCacheGeneration) {
+            return;
+          }
           const fallbackUrl = safeCanvasToDataUrl(
             /** @type {HTMLCanvasElement} */ (offscreenCanvas)
           );
+          if (cacheKey) {
+            cacheOverlayUrl(cacheKey, fallbackUrl, false);
+          }
           applyOverlayUrl(fallbackUrl, validBounds, currentOpacity, false);
           return;
         }
         const objectUrl = URL.createObjectURL(blob);
-        if (destroyed || gen !== overlayGeneration) {
+        if (destroyed || gen !== overlayGeneration || cacheGen !== overlayCacheGeneration) {
           safeRevokeObjectUrl(objectUrl);
           return;
         }
         trackedBlobUrls.add(objectUrl);
+        if (cacheKey) {
+          cacheOverlayUrl(cacheKey, objectUrl, true);
+        }
         applyOverlayUrl(objectUrl, validBounds, currentOpacity, true);
       }, 'image/png');
       return;
     }
 
     const dataUrl = safeCanvasToDataUrl(offscreenCanvas);
+    if (cacheKey) {
+      cacheOverlayUrl(cacheKey, dataUrl, false);
+    }
     applyOverlayUrl(dataUrl, validBounds, currentOpacity, false);
   }
 
@@ -713,6 +810,7 @@ export function createRadarMap(containerEl, options = {}) {
     setBasemap,
     setRadarOverlay,
     clearRadarOverlay,
+    clearRadarOverlayCache,
     setOpacity,
     setRangeRingsVisible,
     setCityMarker,

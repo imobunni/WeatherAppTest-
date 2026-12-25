@@ -559,7 +559,14 @@ export function createApp(options = {}) {
 
     const state = store.getState();
     if (result.sweep) {
-      radarMap.setRadarOverlay(result.sweep, state.radarOpacity);
+      const cacheKey = meta
+        ? `${meta.gen}|${result.sweep.volumeKey}|${meta.product}|${meta.elevationNumber ?? 'auto'}|${meta.clearAir ? '1' : '0'}`
+        : undefined;
+      radarMap.setRadarOverlay(
+        result.sweep,
+        state.radarOpacity,
+        cacheKey ? { cacheKey } : undefined
+      );
       store.setState({
         radarLoading: false,
         radarError: null,
@@ -904,6 +911,7 @@ export function createApp(options = {}) {
     const myLoadToken = ++activeLoadToken;
     frameRenderToken += 1;
     loopRenderGeneration += 1;
+    radarMap.clearRadarOverlayCache();
 
     if (!opts.preserveIfSameNewest || loopScans.length === 0) {
       stopPlayback();
@@ -1132,6 +1140,7 @@ export function createApp(options = {}) {
     loopResultMeta.fill(null);
     frameRenderToken += 1;
     loopRenderGeneration += 1;
+    radarMap.clearRadarOverlayCache();
     if (loopScans.length > 0) {
       void showFrameAtIndex(activeFrameIndex);
     } else {
