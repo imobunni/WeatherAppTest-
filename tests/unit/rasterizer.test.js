@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   getColorForPhysicalValue,
   getColorLut,
@@ -403,5 +403,332 @@ describe('src/radar/colorTables.js & src/radar/rasterizer.js', () => {
     // At 85.05N, southern half of sweep lies within Web Mercator and renders pixels
     const boundaryOut = rasterizeSweep(sweep, { siteLat: 85.05, siteLon: 0, size: 64 });
     expect(boundaryOut.rgba.some((v) => v > 0)).toBe(true);
+  });
+
+  it('matches reference rasterization math bit-for-bit on cold and warm calls and reuses cached polar grids', () => {
+    /**
+     * Reference implementation of the original unoptimized per-pixel rasterization math.
+     * @param {Parameters<typeof rasterizeSweep>[0]} decodedSweep
+     * @param {{ product: 'REF' | 'VEL' | 'RHO' | 'ZDR', siteLat: number, siteLon: number, size: number, showClearAir?: boolean }} opts
+     */
+    function referenceRasterize(decodedSweep, opts) {
+      const DEG_TO_RAD = Math.PI / 180;
+      const RAD_TO_DEG = 180 / Math.PI;
+      const MAX_AZIMUTH_GAP_DEG = 2.0;
+      const { product, siteLat, siteLon, size, showClearAir = false } = opts;
+      const elevRad = decodedSweep.elevationAngleDeg * DEG_TO_RAD;
+      const firstGateRangeM = decodedSweep.firstGateRangeM;
+      const gateIntervalM = decodedSweep.gateIntervalM;
+      const gateCount = decodedSweep.gateCount;
+      const maxSlantM = firstGateRangeM + (gateCount - 1) * gateIntervalM;
+      const maxGroundM = slantToGround(maxSlantM, elevRad);
+      const firstGateGroundM = firstGateRangeM > 0 ? slantToGround(firstGateRangeM, elevRad) : 0;
+      const [[southLat, westLon], [northLat, eastLon]] = computeSweepBounds(
+        siteLat,
+        siteLon,
+        maxGroundM
+      );
+      const yN = mercatorY(northLat);
+      const yS = mercatorY(southLat);
+      const ySpan = yN - yS;
+      const lonSpan = eastLon - westLon;
+      const rgba = new Uint8ClampedArray(size * size * 4);
+      const rgba32 = new Uint32Array(rgba.buffer, rgba.byteOffset, rgba.byteLength >>> 2);
+      const lut = getColorLut(product, {
+        showClearAir,
+        scale: decodedSweep.scale,
+        offset: decodedSweep.offset
+      });
+      const radials = decodedSweep.radials;
+      const n = radials.length;
+      const slots = n <= 360 ? 360 : 720;
+      const slotStepDeg = 360 / slots;
+      const radialLut = new Int16Array(slots).fill(-1);
+      for (let k = 0; k < slots; k++) {
+        const targetDeg = (k + 0.5) * slotStepDeg;
+        let lo = 0;
+        let hi = n;
+        while (lo < hi) {
+          const mid = (lo + hi) >>> 1;
+          if (radials[mid].azimuthAngle < targetDeg) lo = mid + 1;
+          else hi = mid;
+        }
+        const idxRight = lo % n;
+        const idxLeft = (lo - 1 + n) % n;
+        const diffA = Math.abs(radials[idxRight].azimuthAngle - targetDeg);
+        const diffRight = Math.min(diffA, 360 - diffA);
+        const diffB = Math.abs(radials[idxLeft].azimuthAngle - targetDeg);
+        const diffLeft = Math.min(diffB, 360 - diffB);
+        const bestIdx = diffLeft <= diffRight ? idxLeft : idxRight;
+        if (Math.min(diffLeft, diffRight) <= MAX_AZIMUTH_GAP_DEG) {
+          radialLut[k] = bestIdx;
+        }
+      }
+      const momentGates = radials.map((r) => r.moments[product]?.gates ?? null);
+      const lat0Rad = siteLat * DEG_TO_RAD;
+      const sinLat0 = Math.sin(lat0Rad);
+      const cosLat0 = Math.cos(lat0Rad);
+      for (let py = 0; py < size; py++) {
+        const latRad = inverseMercatorY(yN - ((py + 0.5) / size) * ySpan) * DEG_TO_RAD;
+        const sinLat = Math.sin(latRad);
+        const cosLat = Math.cos(latRad);
+        const sinHalfDLat = Math.sin((latRad - lat0Rad) * 0.5);
+        const sinHalfDLatSq = sinHalfDLat * sinHalfDLat;
+        const cosLat0CosLat = cosLat0 * cosLat;
+        for (let px = 0; px < size; px++) {
+          const lonDeg = westLon + ((px + 0.5) / size) * lonSpan;
+          const dLon = (lonDeg - siteLon) * DEG_TO_RAD;
+          const sHalf = Math.sin(dLon * 0.5);
+          const a = sinHalfDLatSq + cosLat0CosLat * sHalf * sHalf;
+          const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(Math.max(0, 1 - a)));
+          const groundM = EARTH_RADIUS_M * c;
+          if (groundM > maxGroundM || groundM < firstGateGroundM) continue;
+          const slantM = groundToSlant(groundM, elevRad);
+          const gateIdx = Math.floor((slantM - firstGateRangeM) / gateIntervalM);
+          if (gateIdx < 0 || gateIdx >= gateCount) continue;
+          const thetaRad = Math.atan2(
+            Math.sin(dLon) * cosLat,
+            cosLat0 * sinLat - sinLat0 * cosLat * Math.cos(dLon)
+          );
+          const thetaDeg = (((thetaRad * RAD_TO_DEG) % 360) + 360) % 360;
+          const slotIdx = Math.floor(thetaDeg / slotStepDeg) % slots;
+          const radialIdx = radialLut[slotIdx];
+          if (radialIdx < 0) continue;
+          const gates = momentGates[radialIdx];
+          if (!gates || gateIdx >= gates.length) continue;
+          const raw = gates[gateIdx];
+          if (raw === 0) continue;
+          const color =
+            raw < lut.length
+              ? lut[raw]
+              : getColorForPhysicalValue(
+                  product,
+                  decodedSweep.scale === 0 ? raw : (raw - decodedSweep.offset) / decodedSweep.scale,
+                  { showClearAir }
+                );
+          if (color !== 0) rgba32[py * size + px] = color;
+        }
+      }
+      return rgba;
+    }
+
+    /**
+     * Build a synthetic 720-radial super-resolution sweep with configurable sector gap and value offset.
+     */
+    function makeSuperResSweep(valueShift, skipSector) {
+      const gateCount = 600;
+      const firstGateRangeM = 2125;
+      const gateIntervalM = 250;
+      const radials = [];
+      for (let i = 0; i < 720; i++) {
+        const deg = i * 0.5;
+        if (skipSector && deg >= 120 && deg <= 150) continue;
+        const gates = new Uint8Array(gateCount);
+        for (let g = 0; g < gateCount; g++) {
+          gates[g] = (i + g) % 9 === 0 ? 0 : 76 + ((i * 3 + g + valueShift) % 100);
+        }
+        radials.push({
+          azimuthNumber: i + 1,
+          azimuthAngle: deg,
+          elevationNumber: 1,
+          elevationAngle: 0.5,
+          cutSector: 1,
+          azimuthResolution: 1,
+          radialStatus: 1,
+          collectionTimeMs: 0,
+          nyquistVelocityMs: 0,
+          unambigRangeKm: 0,
+          moments: {
+            REF: {
+              name: 'REF',
+              gateCount,
+              firstGateRangeM,
+              gateIntervalM,
+              dataWordSize: 8,
+              scale: 2,
+              offset: 66,
+              gates
+            }
+          }
+        });
+      }
+      return {
+        elevationNumber: 1,
+        elevationAngleDeg: 0.5,
+        vcp: 215,
+        scanTimeMs: Date.UTC(2026, 11, 24, 6, 0, 0),
+        nyquistVelocityMs: 0,
+        unambigRangeKm: 0,
+        firstGateRangeM,
+        gateIntervalM,
+        gateCount,
+        maxRangeKm: (firstGateRangeM + (gateCount - 1) * gateIntervalM) / 1000,
+        dataWordSize: 8,
+        scale: 2,
+        offset: 66,
+        isComplete: true,
+        radials
+      };
+    }
+
+    const sweepCold = makeSuperResSweep(0, false);
+    const sweepWarmWithGap = makeSuperResSweep(17, true);
+    // Use a distinct coordinate so the first call is guaranteed to be a cold cache miss
+    const siteLat = 35.41234;
+    const siteLon = -97.31234;
+    const size = 192;
+
+    const atan2Spy = vi.spyOn(Math, 'atan2');
+    try {
+      const coldOut = rasterizeSweep(sweepCold, {
+        product: 'REF',
+        siteLat,
+        siteLon,
+        size
+      });
+      const coldAtan2Calls = atan2Spy.mock.calls.length;
+      expect(coldAtan2Calls).toBeGreaterThan(1000);
+
+      atan2Spy.mockClear();
+      const warmOut = rasterizeSweep(sweepWarmWithGap, {
+        product: 'REF',
+        siteLat,
+        siteLon,
+        size,
+        showClearAir: true
+      });
+      // Warm call with identical geometry must reuse cached polar grid with zero trig bearing calls
+      expect(atan2Spy.mock.calls.length).toBe(0);
+
+      const expectedCold = referenceRasterize(sweepCold, {
+        product: 'REF',
+        siteLat,
+        siteLon,
+        size
+      });
+      const expectedWarm = referenceRasterize(sweepWarmWithGap, {
+        product: 'REF',
+        siteLat,
+        siteLon,
+        size,
+        showClearAir: true
+      });
+
+      expect(Buffer.compare(Buffer.from(coldOut.rgba), Buffer.from(expectedCold))).toBe(0);
+      expect(Buffer.compare(Buffer.from(warmOut.rgba), Buffer.from(expectedWarm))).toBe(0);
+      // Verify the warm sweep actually differs from the cold sweep (sector gap + shifted values)
+      expect(Buffer.compare(Buffer.from(coldOut.rgba), Buffer.from(warmOut.rgba))).not.toBe(0);
+    } finally {
+      atan2Spy.mockRestore();
+    }
+  });
+
+  it('evicts oldest polar grid cache entries past LRU capacity and handles gateCount > 65535', () => {
+    const radials = [];
+    const gates = new Uint8Array(64).fill(156);
+    for (let deg = 0; deg < 360; deg += 1) {
+      radials.push({
+        azimuthNumber: deg + 1,
+        azimuthAngle: deg,
+        elevationNumber: 1,
+        elevationAngle: 0.5,
+        cutSector: 1,
+        azimuthResolution: 2,
+        radialStatus: 1,
+        collectionTimeMs: 0,
+        nyquistVelocityMs: 0,
+        unambigRangeKm: 0,
+        moments: {
+          REF: {
+            name: 'REF',
+            gateCount: 64,
+            firstGateRangeM: 2125,
+            gateIntervalM: 250,
+            dataWordSize: 8,
+            scale: 2,
+            offset: 66,
+            gates
+          }
+        }
+      });
+    }
+    const baseSweep = {
+      elevationNumber: 1,
+      elevationAngleDeg: 0.5,
+      vcp: 215,
+      scanTimeMs: 0,
+      nyquistVelocityMs: 0,
+      unambigRangeKm: 0,
+      firstGateRangeM: 2125,
+      gateIntervalM: 250,
+      gateCount: 64,
+      maxRangeKm: 18,
+      dataWordSize: 8,
+      scale: 2,
+      offset: 66,
+      isComplete: true,
+      radials
+    };
+
+    const atan2Spy = vi.spyOn(Math, 'atan2');
+    try {
+      // Populate 9 distinct geometries (exceeding bounded 8-entry LRU cache)
+      for (let i = 0; i < 9; i++) {
+        rasterizeSweep(baseSweep, {
+          siteLat: 30 + i * 0.123,
+          siteLon: -95 - i * 0.123,
+          size: 48
+        });
+      }
+
+      // Most recently used entry (i = 8) must still be cached (0 Math.atan2 calls)
+      atan2Spy.mockClear();
+      rasterizeSweep(baseSweep, {
+        siteLat: 30 + 8 * 0.123,
+        siteLon: -95 - 8 * 0.123,
+        size: 48
+      });
+      expect(atan2Spy.mock.calls.length).toBe(0);
+
+      // Oldest entry (i = 0) must have been evicted and rebuilt (>0 Math.atan2 calls)
+      atan2Spy.mockClear();
+      rasterizeSweep(baseSweep, {
+        siteLat: 30,
+        siteLon: -95,
+        size: 48
+      });
+      expect(atan2Spy.mock.calls.length).toBeGreaterThan(0);
+    } finally {
+      atan2Spy.mockRestore();
+    }
+
+    // Verify gateCount > 65535 uses Uint32Array gateIndices without 16-bit wraparound
+    const highGateCount = 70000;
+    const highGates = new Uint8Array(highGateCount);
+    highGates.fill(156, 66000, 69999);
+    const highRadials = radials.map((r) => ({
+      ...r,
+      moments: {
+        REF: {
+          ...r.moments.REF,
+          gateCount: highGateCount,
+          gateIntervalM: 5,
+          gates: highGates
+        }
+      }
+    }));
+    const highGateSweep = {
+      ...baseSweep,
+      gateCount: highGateCount,
+      gateIntervalM: 5,
+      maxRangeKm: (2125 + (highGateCount - 1) * 5) / 1000,
+      radials: highRadials
+    };
+    const highOut = rasterizeSweep(highGateSweep, {
+      siteLat: 35.5,
+      siteLon: -97.5,
+      size: 64
+    });
+    expect(highOut.rgba.some((v) => v > 0)).toBe(true);
   });
 });
