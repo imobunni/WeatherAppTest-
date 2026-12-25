@@ -441,4 +441,115 @@ describe('src/map/siteButtons.js', () => {
     expect(popover.hidden).toBe(true);
     expect(document.activeElement).toBe(allBtn);
   });
+
+  it('closes All-Sites popover in capture phase when clicking outside controls that stop pointerdown propagation', () => {
+    const ctx = setup();
+    const allBtn = /** @type {HTMLButtonElement} */ (
+      ctx.overlayHostEl.querySelector('[data-testid="radar-all-sites-btn"]')
+    );
+    const popover = /** @type {HTMLElement} */ (
+      ctx.overlayHostEl.querySelector('#radar-all-sites-popover')
+    );
+
+    // Simulate a radar toolbar/HUD container that stops pointerdown propagation
+    const isolatedToolbar = document.createElement('div');
+    isolatedToolbar.addEventListener('pointerdown', (ev) => {
+      ev.stopPropagation();
+    });
+    const toolbarBtn = document.createElement('button');
+    toolbarBtn.type = 'button';
+    const onToolbarClick = vi.fn();
+    toolbarBtn.addEventListener('click', onToolbarClick);
+    isolatedToolbar.appendChild(toolbarBtn);
+    ctx.overlayHostEl.appendChild(isolatedToolbar);
+
+    allBtn.click();
+    expect(popover.hidden).toBe(false);
+    expect(allBtn.getAttribute('aria-expanded')).toBe('true');
+
+    // Pointerdown + click on the isolated control should close popover and still invoke the control
+    toolbarBtn.dispatchEvent(new Event('pointerdown', { bubbles: true }));
+    toolbarBtn.click();
+
+    expect(popover.hidden).toBe(true);
+    expect(allBtn.getAttribute('aria-expanded')).toBe('false');
+    expect(onToolbarClick).toHaveBeenCalledTimes(1);
+    expect(document.activeElement).not.toBe(allBtn);
+  });
+
+  it('closes All-Sites popover when clicking a quick-switch pill or the Nearest button', () => {
+    const ctx = setup();
+    const allBtn = /** @type {HTMLButtonElement} */ (
+      ctx.overlayHostEl.querySelector('[data-testid="radar-all-sites-btn"]')
+    );
+    const popover = /** @type {HTMLElement} */ (
+      ctx.overlayHostEl.querySelector('#radar-all-sites-popover')
+    );
+    const nearestBtn = /** @type {HTMLButtonElement} */ (
+      ctx.overlayHostEl.querySelector('[data-testid="radar-nearest-site-btn"]')
+    );
+    const quickPill = /** @type {HTMLButtonElement} */ (
+      ctx.overlayHostEl.querySelectorAll('[data-testid^="radar-quick-site-"]')[1]
+    );
+    const quickIcao = quickPill.getAttribute('data-icao');
+
+    // Clicking a quick-switch pill closes popover and selects that site
+    allBtn.click();
+    expect(popover.hidden).toBe(false);
+    quickPill.dispatchEvent(new Event('pointerdown', { bubbles: true }));
+    quickPill.click();
+    expect(popover.hidden).toBe(true);
+    expect(allBtn.getAttribute('aria-expanded')).toBe('false');
+    expect(ctx.onSelectSite).toHaveBeenCalledWith(quickIcao);
+
+    // Clicking Nearest closes popover and selects nearest station (KTLX)
+    allBtn.click();
+    expect(popover.hidden).toBe(false);
+    nearestBtn.dispatchEvent(new Event('pointerdown', { bubbles: true }));
+    nearestBtn.click();
+    expect(popover.hidden).toBe(true);
+    expect(allBtn.getAttribute('aria-expanded')).toBe('false');
+    expect(ctx.onSelectSite).toHaveBeenCalledWith('KTLX');
+  });
+
+  it('keeps allSitesBtn toggle working and removes the capture-phase pointerdown listener on destroy()', () => {
+    const addSpy = vi.spyOn(document, 'addEventListener');
+    const removeSpy = vi.spyOn(document, 'removeEventListener');
+
+    try {
+      const ctx = setup();
+      const allBtn = /** @type {HTMLButtonElement} */ (
+        ctx.overlayHostEl.querySelector('[data-testid="radar-all-sites-btn"]')
+      );
+      const popover = /** @type {HTMLElement} */ (
+        ctx.overlayHostEl.querySelector('#radar-all-sites-popover')
+      );
+
+      const pointerDownAdd = addSpy.mock.calls.find(
+        ([type, , options]) => type === 'pointerdown' && options === true
+      );
+      expect(pointerDownAdd).toBeDefined();
+      const registeredHandler = pointerDownAdd?.[1];
+
+      // Toggle open
+      allBtn.dispatchEvent(new Event('pointerdown', { bubbles: true }));
+      allBtn.click();
+      expect(popover.hidden).toBe(false);
+      expect(allBtn.getAttribute('aria-expanded')).toBe('true');
+
+      // Toggle closed (pointerdown on allBtn must not close before click toggles)
+      allBtn.dispatchEvent(new Event('pointerdown', { bubbles: true }));
+      expect(popover.hidden).toBe(false);
+      allBtn.click();
+      expect(popover.hidden).toBe(true);
+      expect(allBtn.getAttribute('aria-expanded')).toBe('false');
+
+      ctx.controller.destroy();
+
+      expect(removeSpy).toHaveBeenCalledWith('pointerdown', registeredHandler, true);
+    } finally {
+      addSpy.mockRestore();
+      removeSpy.mockRestore();
+    }
+  });
 });

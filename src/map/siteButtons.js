@@ -390,6 +390,7 @@ export function createSiteButtonsController(opts) {
         btn.textContent = icao;
         btn.addEventListener('click', (ev) => {
           ev.stopPropagation();
+          closePopover();
           onSelectSite(icao);
         });
         quickPillsWrap.appendChild(btn);
@@ -764,6 +765,7 @@ export function createSiteButtonsController(opts) {
     ev.stopPropagation();
     const nearest = sortedStations[0]?.station;
     if (nearest) {
+      closePopover();
       onSelectSite(nearest.id);
     }
   };
@@ -876,7 +878,7 @@ export function createSiteButtonsController(opts) {
   showAllCheckbox.addEventListener('change', handleShowAllChange);
   syncBtn.addEventListener('click', handleSyncClick);
   syncDismissBtn.addEventListener('click', handleSyncDismissClick);
-  document.addEventListener('pointerdown', handleDocumentPointerDown);
+  document.addEventListener('pointerdown', handleDocumentPointerDown, true);
   document.addEventListener('keydown', handleDocumentKeydown);
   if (typeof map.on === 'function') {
     map.on('zoomend', handleZoomEnd);
@@ -934,7 +936,7 @@ export function createSiteButtonsController(opts) {
     showAllCheckbox.removeEventListener('change', handleShowAllChange);
     syncBtn.removeEventListener('click', handleSyncClick);
     syncDismissBtn.removeEventListener('click', handleSyncDismissClick);
-    document.removeEventListener('pointerdown', handleDocumentPointerDown);
+    document.removeEventListener('pointerdown', handleDocumentPointerDown, true);
     document.removeEventListener('keydown', handleDocumentKeydown);
 
     if (typeof map.off === 'function') {
