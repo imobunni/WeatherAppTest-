@@ -154,6 +154,8 @@ export function createSiteButtonsController(opts) {
   let highlightedIndex = 0;
   let showAllMarkers = false;
   let dismissedSyncKey = '';
+  /** @type {string | null} */
+  let lastPopoverSignature = null;
   /** @type {SiteButtonsUpdateParams | null} */
   let lastParams = null;
   /** @type {Array<{ station: NexradStation, distanceKm: number }>} */
@@ -568,9 +570,43 @@ export function createSiteButtonsController(opts) {
   }
 
   /**
-   * Apply highlight class and aria-activedescendant to the active keyboard row.
+   * Build a deterministic signature of all inputs that affect the popover list DOM.
+   * @returns {string}
    */
-  function syncPopoverHighlight() {
+  function computePopoverSignature() {
+    const units = lastParams?.units ?? 'imperial';
+    const activeSiteId = lastParams?.activeSiteId ?? '';
+    const lat = lastParams?.location?.lat;
+    const lon = lastParams?.location?.lon;
+    const stationPart = sortedStations
+      .map(({ station, distanceKm }) => `${station.id}:${Number.isFinite(distanceKm) ? distanceKm : ''}`)
+      .join(',');
+
+    let livePart = '';
+    const liveStatuses = lastParams?.liveStatuses;
+    if (liveStatuses && liveStatuses.size > 0) {
+      livePart = Array.from(liveStatuses.entries())
+        .sort((a, b) => a[0].localeCompare(b[0]))
+        .map(([id, entry]) => `${id}:${entry?.vcp ?? ''}:${entry?.status ?? ''}`)
+        .join(',');
+    }
+
+    return JSON.stringify([
+      filterQuery,
+      activeSiteId,
+      units,
+      Number.isFinite(lat) ? lat : '',
+      Number.isFinite(lon) ? lon : '',
+      stationPart,
+      livePart
+    ]);
+  }
+
+  /**
+   * Apply highlight class and aria-activedescendant to the active keyboard row.
+   * @param {{ scroll?: boolean }} [opts]
+   */
+  function syncPopoverHighlight({ scroll = true } = {}) {
     const optionEls = listboxEl.querySelectorAll('[role="option"]');
     if (optionEls.length === 0) {
       filterInput.removeAttribute('aria-activedescendant');
@@ -585,15 +621,19 @@ export function createSiteButtonsController(opts) {
       opt.classList.toggle('is-highlighted', isHighlighted);
       if (isHighlighted) {
         filterInput.setAttribute('aria-activedescendant', opt.id);
-        opt.scrollIntoView?.({ block: 'nearest' });
+        if (scroll) {
+          opt.scrollIntoView?.({ block: 'nearest' });
+        }
       }
     }
   }
 
   /**
    * Render filtered station rows inside the All-Sites popover listbox.
+   * @param {{ scroll?: boolean }} [opts]
    */
-  function renderPopoverList() {
+  function renderPopoverList({ scroll = true } = {}) {
+    lastPopoverSignature = computePopoverSignature();
     const q = filterQuery.trim().toLowerCase();
     const units = lastParams?.units ?? 'imperial';
     const activeSiteId = lastParams?.activeSiteId ?? '';
@@ -668,7 +708,7 @@ export function createSiteButtonsController(opts) {
     if (highlightedIndex >= filteredRows.length) {
       highlightedIndex = 0;
     }
-    syncPopoverHighlight();
+    syncPopoverHighlight({ scroll });
   }
 
   /**
@@ -678,6 +718,7 @@ export function createSiteButtonsController(opts) {
    */
   function setPopoverOpen(open, cfg = {}) {
     if (destroyed) return;
+    lastPopoverSignature = null;
     popoverOpen = open;
     popoverEl.hidden = !open;
     allSitesBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
@@ -915,7 +956,12 @@ export function createSiteButtonsController(opts) {
     updateBanners(params);
 
     if (popoverOpen) {
-      renderPopoverList();
+      const nextSignature = computePopoverSignature();
+      if (nextSignature !== lastPopoverSignature) {
+        const prevScrollTop = listboxEl.scrollTop;
+        renderPopoverList({ scroll: false });
+        listboxEl.scrollTop = filteredRows.length > 0 ? prevScrollTop : 0;
+      }
     }
   }
 
@@ -953,6 +999,7 @@ export function createSiteButtonsController(opts) {
     if (rootEl.parentNode) {
       rootEl.parentNode.removeChild(rootEl);
     }
+    lastPopoverSignature = null;
     lastParams = null;
   }
 
