@@ -647,6 +647,105 @@ describe('Weather UI Modules (weatherPanel, searchHeader, statusBanner)', () => 
 
       header.destroy();
     });
+
+    it('enforces WAI-ARIA 1.2 combobox/listbox groups, sibling status notices, non-tabbable options, and favorites popover focus lifecycle', async () => {
+      vi.useFakeTimers();
+      const host = document.createElement('header');
+      document.body.appendChild(host);
+
+      const searchLocationsFn = vi.fn(async () => []);
+      const fetchBatchWeatherFn = vi.fn(async () => [
+        { temperatureC: 20, weatherCode: 0, isDay: true }
+      ]);
+
+      const header = createSearchHeader(host, {
+        onSelectLocation: vi.fn(),
+        onRequestGeolocation: vi.fn(),
+        onChangeUnits: vi.fn(),
+        onToggleTheme: vi.fn(),
+        onRemoveFavorite: vi.fn(),
+        searchLocationsFn,
+        fetchBatchWeatherFn
+      });
+
+      const state = createInitialState({ hash: '' });
+      state.favorites = [
+        { name: 'Seattle', admin1: 'Washington', countryCode: 'US', lat: 47.6062, lon: -122.3321 }
+      ];
+      header.update(state);
+
+      const input = /** @type {HTMLInputElement} */ (host.querySelector('[data-testid="location-search-input"]'));
+      const listbox = /** @type {HTMLElement} */ (host.querySelector('#location-search-listbox'));
+
+      // aria-activedescendant is absent before and upon opening until arrow navigation
+      expect(input.hasAttribute('aria-activedescendant')).toBe(false);
+      input.focus();
+      expect(input.getAttribute('aria-expanded')).toBe('true');
+      expect(input.hasAttribute('aria-activedescendant')).toBe(false);
+
+      // Direct children of #location-search-listbox are role="group" with aria-labelledby
+      const directChildren = Array.from(listbox.children);
+      expect(directChildren.length).toBe(2);
+      for (const group of directChildren) {
+        expect(group.getAttribute('role')).toBe('group');
+        const labelledBy = group.getAttribute('aria-labelledby');
+        expect(labelledBy).toBeTruthy();
+        expect(host.querySelector(`#${labelledBy}`)?.textContent).toBeTruthy();
+      }
+
+      // Every option button has tabindex="-1"
+      const options = Array.from(listbox.querySelectorAll('[role="option"]'));
+      expect(options.length).toBeGreaterThan(0);
+      for (const opt of options) {
+        expect(opt.getAttribute('tabindex')).toBe('-1');
+      }
+
+      // ArrowDown sets aria-activedescendant; Escape closes and removes it
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
+      expect(input.getAttribute('aria-activedescendant')).toBe('search-opt-0');
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      expect(input.hasAttribute('aria-activedescendant')).toBe(false);
+
+      // Loading and empty states render in sibling role="status" outside #location-search-listbox
+      input.focus();
+      input.value = 'NoSuchCityXYZ';
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      const statusEl = host.querySelector('.search-combobox [role="status"]');
+      expect(statusEl).not.toBeNull();
+      expect(listbox.contains(statusEl)).toBe(false);
+      expect(listbox.children.length).toBe(0);
+      expect(statusEl?.textContent).toContain('Searching locations');
+
+      vi.advanceTimersByTime(250);
+      await vi.runAllTimersAsync();
+      expect(listbox.children.length).toBe(0);
+      expect(statusEl?.textContent).toContain('No locations found');
+
+      // Favorites popover moves focus to first saved city button and restores focus to favBtn on Escape
+      const favBtn = /** @type {HTMLButtonElement} */ (host.querySelector('[data-testid="favorites-dropdown-btn"]'));
+      const favPopover = /** @type {HTMLElement} */ (host.querySelector('#favorites-popover'));
+      favBtn.click();
+      expect(favPopover.hidden).toBe(false);
+      const firstChip = host.querySelector('[data-testid="saved-city-chip"]');
+      expect(document.activeElement).toBe(firstChip);
+
+      favPopover.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      expect(favPopover.hidden).toBe(true);
+      expect(document.activeElement).toBe(favBtn);
+
+      // Empty favorites popover focuses container with tabindex="-1" and restores focus on Escape
+      header.update({ ...state, favorites: [] });
+      favBtn.click();
+      expect(favPopover.hidden).toBe(false);
+      expect(favPopover.getAttribute('tabindex')).toBe('-1');
+      expect(document.activeElement).toBe(favPopover);
+
+      favPopover.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      expect(favPopover.hidden).toBe(true);
+      expect(document.activeElement).toBe(favBtn);
+
+      header.destroy();
+    });
   });
 
   describe('createStatusBannerController', () => {

@@ -441,4 +441,109 @@ describe('src/map/siteButtons.js', () => {
     expect(popover.hidden).toBe(true);
     expect(document.activeElement).toBe(allBtn);
   });
+
+  it('enforces WAI-ARIA 1.2 combobox, aria-current vs aria-selected, sibling status, focus trap, close button, and focus restoration', () => {
+    const ctx = setup({ activeSiteId: 'KVNX' });
+    const allBtn = /** @type {HTMLButtonElement} */ (
+      ctx.overlayHostEl.querySelector('[data-testid="radar-all-sites-btn"]')
+    );
+    const popover = /** @type {HTMLElement} */ (
+      ctx.overlayHostEl.querySelector('#radar-all-sites-popover')
+    );
+    const filterInput = /** @type {HTMLInputElement} */ (
+      ctx.overlayHostEl.querySelector('[data-testid="radar-site-filter-input"]')
+    );
+    const closeBtn = /** @type {HTMLButtonElement} */ (
+      ctx.overlayHostEl.querySelector('[data-testid="radar-popover-close-btn"]')
+    );
+    const listbox = /** @type {HTMLElement} */ (
+      ctx.overlayHostEl.querySelector('#radar-site-listbox')
+    );
+    const showAllCb = /** @type {HTMLInputElement} */ (
+      ctx.overlayHostEl.querySelector('[data-testid="radar-show-all-markers-checkbox"]')
+    );
+
+    expect(popover.getAttribute('aria-modal')).toBe('true');
+    expect(closeBtn).not.toBeNull();
+    expect(closeBtn.getAttribute('aria-label')).toBeTruthy();
+
+    expect(filterInput.getAttribute('role')).toBe('combobox');
+    expect(filterInput.getAttribute('aria-autocomplete')).toBe('list');
+    expect(filterInput.getAttribute('aria-controls')).toBe('radar-site-listbox');
+    expect(filterInput.getAttribute('aria-expanded')).toBe('false');
+    expect(filterInput.hasAttribute('aria-activedescendant')).toBe(false);
+
+    allBtn.click();
+    expect(filterInput.getAttribute('aria-expanded')).toBe('true');
+    expect(document.activeElement).toBe(filterInput);
+
+    // Every direct child of #radar-site-listbox is role="option" with tabindex="-1"
+    const directChildren = Array.from(listbox.children);
+    expect(directChildren.length).toBeGreaterThan(1);
+    for (const child of directChildren) {
+      expect(child.getAttribute('role')).toBe('option');
+      expect(child.getAttribute('tabindex')).toBe('-1');
+    }
+
+    // Active station (KVNX) uses aria-current="true", while highlighted row (index 0, KTLX) uses aria-selected="true"
+    const ktlxOpt = /** @type {HTMLButtonElement} */ (
+      listbox.querySelector('[data-testid="radar-site-option-KTLX"]')
+    );
+    const kvnxOpt = /** @type {HTMLButtonElement} */ (
+      listbox.querySelector('[data-testid="radar-site-option-KVNX"]')
+    );
+    expect(ktlxOpt.getAttribute('aria-selected')).toBe('true');
+    expect(ktlxOpt.hasAttribute('aria-current')).toBe(false);
+    expect(kvnxOpt.getAttribute('aria-selected')).toBe('false');
+    expect(kvnxOpt.getAttribute('aria-current')).toBe('true');
+    expect(filterInput.getAttribute('aria-activedescendant')).toBe(ktlxOpt.id);
+
+    // ArrowDown moves aria-selected and aria-activedescendant to second row without moving aria-current
+    filterInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
+    expect(ktlxOpt.getAttribute('aria-selected')).toBe('false');
+    const secondOpt = /** @type {HTMLButtonElement} */ (directChildren[1]);
+    expect(secondOpt.getAttribute('aria-selected')).toBe('true');
+    expect(filterInput.getAttribute('aria-activedescendant')).toBe(secondOpt.id);
+    expect(kvnxOpt.getAttribute('aria-current')).toBe('true');
+
+    // Empty filter renders role="status" outside #radar-site-listbox and removes aria-activedescendant
+    filterInput.value = 'ZZZZZ';
+    filterInput.dispatchEvent(new Event('input'));
+    expect(listbox.children.length).toBe(0);
+    expect(filterInput.hasAttribute('aria-activedescendant')).toBe(false);
+    const statusEl = popover.querySelector('[role="status"]');
+    expect(statusEl).not.toBeNull();
+    expect(listbox.contains(statusEl)).toBe(false);
+    expect(/** @type {HTMLElement} */ (statusEl).hidden).toBe(false);
+    expect(statusEl?.textContent).toContain('No matching NEXRAD stations');
+
+    // Tab / Shift+Tab focus trap wraps inside popoverEl
+    filterInput.focus();
+    const shiftTabEv = new KeyboardEvent('keydown', { key: 'Tab', shiftKey: true, bubbles: true, cancelable: true });
+    filterInput.dispatchEvent(shiftTabEv);
+    expect(shiftTabEv.defaultPrevented).toBe(true);
+    expect(document.activeElement).toBe(showAllCb);
+
+    const tabEv = new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true });
+    showAllCb.dispatchEvent(tabEv);
+    expect(tabEv.defaultPrevented).toBe(true);
+    expect(document.activeElement).toBe(filterInput);
+
+    // Close button closes dialog and restores focus to allSitesBtn
+    closeBtn.click();
+    expect(popover.hidden).toBe(true);
+    expect(filterInput.getAttribute('aria-expanded')).toBe('false');
+    expect(filterInput.hasAttribute('aria-activedescendant')).toBe(false);
+    expect(document.activeElement).toBe(allBtn);
+
+    // Selecting a station restores focus to allSitesBtn
+    allBtn.click();
+    const kfwsOpt = /** @type {HTMLButtonElement} */ (
+      listbox.querySelector('[data-testid="radar-site-option-KFWS"]')
+    );
+    kfwsOpt.click();
+    expect(ctx.onSelectSite).toHaveBeenCalledWith('KFWS');
+    expect(popover.hidden).toBe(true);
+    expect(document.activeElement).toBe(allBtn);
+  });
 });

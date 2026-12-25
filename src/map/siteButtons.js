@@ -7,6 +7,11 @@
  * } from '../state/types.js'
  */
 
+import {
+  createComboboxController,
+  createPopoverFocusController
+} from '../ui/ariaWidgets.js';
+
 const EARTH_RADIUS_KM = 6371.0088;
 const KM_TO_MILES = 0.621371;
 const ALWAYS_VISIBLE_NEAREST_COUNT = 15;
@@ -207,14 +212,27 @@ export function createSiteButtonsController(opts) {
   const popoverHeaderEl = document.createElement('div');
   popoverHeaderEl.className = 'radar-popover-header';
 
+  const popoverSearchRowEl = document.createElement('div');
+  popoverSearchRowEl.className = 'radar-popover-search-row';
+
   const filterInput = document.createElement('input');
   filterInput.type = 'search';
   filterInput.className = 'radar-site-filter-input';
   filterInput.setAttribute('data-testid', 'radar-site-filter-input');
   filterInput.setAttribute('placeholder', 'Filter ICAO, city, or state...');
   filterInput.setAttribute('aria-label', 'Filter radar sites');
-  filterInput.setAttribute('aria-controls', 'radar-site-listbox');
   filterInput.setAttribute('autocomplete', 'off');
+
+  const closePopoverBtn = document.createElement('button');
+  closePopoverBtn.type = 'button';
+  closePopoverBtn.className = 'radar-popover-close-btn';
+  closePopoverBtn.setAttribute('data-testid', 'radar-popover-close-btn');
+  closePopoverBtn.setAttribute('aria-label', 'Close radar sites dialog');
+  closePopoverBtn.setAttribute('title', 'Close radar sites dialog');
+  closePopoverBtn.textContent = '×';
+
+  popoverSearchRowEl.appendChild(filterInput);
+  popoverSearchRowEl.appendChild(closePopoverBtn);
 
   const togglesRowEl = document.createElement('div');
   togglesRowEl.className = 'radar-popover-toggles';
@@ -242,7 +260,7 @@ export function createSiteButtonsController(opts) {
   togglesRowEl.appendChild(autoSyncLabelEl);
   togglesRowEl.appendChild(showAllLabelEl);
 
-  popoverHeaderEl.appendChild(filterInput);
+  popoverHeaderEl.appendChild(popoverSearchRowEl);
   popoverHeaderEl.appendChild(togglesRowEl);
 
   const listboxEl = document.createElement('div');
@@ -251,8 +269,31 @@ export function createSiteButtonsController(opts) {
   listboxEl.setAttribute('role', 'listbox');
   listboxEl.setAttribute('aria-label', 'NEXRAD station list');
 
+  const emptyStatusEl = document.createElement('div');
+  emptyStatusEl.className = 'radar-site-empty';
+  emptyStatusEl.setAttribute('role', 'status');
+  emptyStatusEl.setAttribute('aria-live', 'polite');
+  emptyStatusEl.hidden = true;
+
   popoverEl.appendChild(popoverHeaderEl);
   popoverEl.appendChild(listboxEl);
+  popoverEl.appendChild(emptyStatusEl);
+
+  const combobox = createComboboxController({
+    inputEl: filterInput,
+    listboxEl,
+    statusEl: emptyStatusEl
+  });
+
+  const popoverFocus = createPopoverFocusController({
+    containerEl: popoverEl,
+    triggerEl: allSitesBtn,
+    trapFocus: true,
+    modal: true,
+    initialFocusEl: filterInput,
+    stopEscapePropagation: true,
+    onEscape: () => setPopoverOpen(false, { restoreFocus: true })
+  });
 
   // --- Bidirectional City <-> Radar Sync Chip ---
   const syncChipEl = document.createElement('div');
@@ -568,26 +609,16 @@ export function createSiteButtonsController(opts) {
   }
 
   /**
-   * Apply highlight class and aria-activedescendant to the active keyboard row.
+   * Apply highlight class, aria-selected, and aria-activedescendant to the active keyboard row.
    */
   function syncPopoverHighlight() {
-    const optionEls = listboxEl.querySelectorAll('[role="option"]');
-    if (optionEls.length === 0) {
-      filterInput.removeAttribute('aria-activedescendant');
+    if (filteredRows.length === 0) {
+      combobox.clearActive();
       return;
     }
-    const clamped = Math.max(0, Math.min(optionEls.length - 1, highlightedIndex));
+    const clamped = Math.max(0, Math.min(filteredRows.length - 1, highlightedIndex));
     highlightedIndex = clamped;
-
-    for (let i = 0; i < optionEls.length; i++) {
-      const opt = /** @type {HTMLButtonElement} */ (optionEls[i]);
-      const isHighlighted = i === clamped;
-      opt.classList.toggle('is-highlighted', isHighlighted);
-      if (isHighlighted) {
-        filterInput.setAttribute('aria-activedescendant', opt.id);
-        opt.scrollIntoView?.({ block: 'nearest' });
-      }
-    }
+    combobox.setActiveIndex(clamped);
   }
 
   /**
@@ -608,25 +639,26 @@ export function createSiteButtonsController(opts) {
     listboxEl.replaceChildren();
 
     if (filteredRows.length === 0) {
-      const emptyEl = document.createElement('div');
-      emptyEl.className = 'radar-site-empty';
-      emptyEl.textContent = 'No matching NEXRAD stations';
-      listboxEl.appendChild(emptyEl);
-      filterInput.removeAttribute('aria-activedescendant');
+      combobox.clearActive();
+      combobox.setStatus('No matching NEXRAD stations');
       return;
     }
 
+    combobox.setStatus('');
+
     for (let i = 0; i < filteredRows.length; i++) {
       const { station, distanceKm } = filteredRows[i];
-      const isSelected = station.id === activeSiteId;
+      const isActiveStation = station.id === activeSiteId;
 
       const rowBtn = document.createElement('button');
       rowBtn.type = 'button';
       rowBtn.id = `radar-site-option-${station.id}`;
-      rowBtn.className = isSelected ? 'radar-site-option is-selected' : 'radar-site-option';
-      rowBtn.setAttribute('role', 'option');
+      rowBtn.className = isActiveStation ? 'radar-site-option is-selected' : 'radar-site-option';
       rowBtn.setAttribute('data-testid', `radar-site-option-${station.id}`);
-      rowBtn.setAttribute('aria-selected', isSelected ? 'true' : 'false');
+      combobox.prepareOption(rowBtn);
+      if (isActiveStation) {
+        rowBtn.setAttribute('aria-current', 'true');
+      }
 
       const icaoSpan = document.createElement('span');
       icaoSpan.className = 'radar-site-option__icao';
@@ -679,22 +711,20 @@ export function createSiteButtonsController(opts) {
   function setPopoverOpen(open, cfg = {}) {
     if (destroyed) return;
     popoverOpen = open;
-    popoverEl.hidden = !open;
-    allSitesBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
 
     if (open) {
       filterQuery = '';
       filterInput.value = '';
       highlightedIndex = 0;
+      combobox.setExpanded(true);
       renderPopoverList();
-      filterInput.focus();
+      popoverFocus.open();
     } else {
       filterQuery = '';
       filterInput.value = '';
-      filterInput.removeAttribute('aria-activedescendant');
-      if (cfg.restoreFocus) {
-        allSitesBtn.focus();
-      }
+      combobox.setExpanded(false);
+      combobox.setStatus('');
+      popoverFocus.close({ restoreFocus: Boolean(cfg.restoreFocus) });
     }
   }
 
@@ -712,7 +742,7 @@ export function createSiteButtonsController(opts) {
    * @param {string} icao
    */
   function selectStationFromPopover(icao) {
-    setPopoverOpen(false);
+    setPopoverOpen(false, { restoreFocus: true });
     onSelectSite(icao);
   }
 
@@ -773,6 +803,11 @@ export function createSiteButtonsController(opts) {
     setPopoverOpen(!popoverOpen);
   };
 
+  const handleClosePopoverClick = (/** @type {MouseEvent} */ ev) => {
+    ev.stopPropagation();
+    setPopoverOpen(false, { restoreFocus: true });
+  };
+
   const handleFilterInput = () => {
     filterQuery = filterInput.value;
     highlightedIndex = 0;
@@ -782,34 +817,25 @@ export function createSiteButtonsController(opts) {
   const handlePopoverKeydown = (/** @type {KeyboardEvent} */ ev) => {
     if (!popoverOpen) return;
 
-    if (ev.key === 'Escape') {
-      ev.preventDefault();
-      ev.stopPropagation();
-      setPopoverOpen(false, { restoreFocus: true });
-      return;
-    }
-
     if (ev.key === 'ArrowDown') {
       if (filteredRows.length === 0) return;
       ev.preventDefault();
-      highlightedIndex = (highlightedIndex + 1) % filteredRows.length;
-      syncPopoverHighlight();
+      highlightedIndex = combobox.moveActive(1);
       return;
     }
 
     if (ev.key === 'ArrowUp') {
       if (filteredRows.length === 0) return;
       ev.preventDefault();
-      highlightedIndex =
-        (highlightedIndex - 1 + filteredRows.length) % filteredRows.length;
-      syncPopoverHighlight();
+      highlightedIndex = combobox.moveActive(-1);
       return;
     }
 
     if (ev.key === 'Enter' && document.activeElement === filterInput) {
       if (filteredRows.length === 0) return;
       ev.preventDefault();
-      const target = filteredRows[highlightedIndex] ?? filteredRows[0];
+      const activeIdx = combobox.getActiveIndex();
+      const target = filteredRows[activeIdx] ?? filteredRows[0];
       if (target) {
         selectStationFromPopover(target.station.id);
       }
@@ -853,15 +879,6 @@ export function createSiteButtonsController(opts) {
     }
   };
 
-  const handleDocumentKeydown = (/** @type {KeyboardEvent} */ ev) => {
-    if (!popoverOpen || destroyed) return;
-    if (ev.key === 'Escape') {
-      ev.preventDefault();
-      ev.stopPropagation();
-      setPopoverOpen(false, { restoreFocus: true });
-    }
-  };
-
   const handleZoomEnd = () => {
     if (!destroyed && lastParams) {
       updateMarkers(lastParams);
@@ -870,6 +887,7 @@ export function createSiteButtonsController(opts) {
 
   nearestBtn.addEventListener('click', handleNearestClick);
   allSitesBtn.addEventListener('click', handleAllSitesClick);
+  closePopoverBtn.addEventListener('click', handleClosePopoverClick);
   filterInput.addEventListener('input', handleFilterInput);
   popoverEl.addEventListener('keydown', handlePopoverKeydown);
   autoSyncCheckbox.addEventListener('change', handleAutoSyncChange);
@@ -877,7 +895,6 @@ export function createSiteButtonsController(opts) {
   syncBtn.addEventListener('click', handleSyncClick);
   syncDismissBtn.addEventListener('click', handleSyncDismissClick);
   document.addEventListener('pointerdown', handleDocumentPointerDown);
-  document.addEventListener('keydown', handleDocumentKeydown);
   if (typeof map.on === 'function') {
     map.on('zoomend', handleZoomEnd);
   }
@@ -928,6 +945,7 @@ export function createSiteButtonsController(opts) {
 
     nearestBtn.removeEventListener('click', handleNearestClick);
     allSitesBtn.removeEventListener('click', handleAllSitesClick);
+    closePopoverBtn.removeEventListener('click', handleClosePopoverClick);
     filterInput.removeEventListener('input', handleFilterInput);
     popoverEl.removeEventListener('keydown', handlePopoverKeydown);
     autoSyncCheckbox.removeEventListener('change', handleAutoSyncChange);
@@ -935,7 +953,7 @@ export function createSiteButtonsController(opts) {
     syncBtn.removeEventListener('click', handleSyncClick);
     syncDismissBtn.removeEventListener('click', handleSyncDismissClick);
     document.removeEventListener('pointerdown', handleDocumentPointerDown);
-    document.removeEventListener('keydown', handleDocumentKeydown);
+    popoverFocus.destroy();
 
     if (typeof map.off === 'function') {
       map.off('zoomend', handleZoomEnd);

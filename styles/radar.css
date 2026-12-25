@@ -300,8 +300,15 @@
   flex-shrink: 0;
 }
 
+.radar-popover-search-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
 .radar-site-filter-input {
-  width: 100%;
+  flex: 1 1 auto;
+  min-width: 0;
   height: 34px;
   padding: 0 10px;
   border-radius: var(--radius-sm);
@@ -309,6 +316,29 @@
   background-color: var(--bg-surface);
   color: var(--text-primary);
   font-size: 0.8125rem;
+}
+
+.radar-popover-close-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 34px;
+  height: 34px;
+  padding: 0;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-control);
+  background-color: var(--bg-surface);
+  color: var(--text-secondary);
+  font-size: 1.125rem;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.radar-popover-close-btn:hover {
+  border-color: var(--accent-sky);
+  color: var(--text-primary);
+  background-color: var(--bg-hover);
 }
 
 .radar-site-filter-input::placeholder {
@@ -345,6 +375,11 @@
   padding: 4px;
 }
 
+.radar-site-listbox:empty {
+  flex: 0 0 auto;
+  padding: 0;
+}
+
 .radar-site-empty {
   padding: 16px 12px;
   text-align: center;
@@ -379,7 +414,7 @@
 
 .radar-site-option.is-active,
 .radar-site-option.is-selected,
-.radar-site-option[aria-selected="true"] {
+.radar-site-option[aria-current="true"] {
   background-color: var(--accent-sky-soft);
 }
 
