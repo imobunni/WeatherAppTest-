@@ -216,6 +216,7 @@ export function createApp(options = {}) {
   const prefs = loadPersistedPrefs(storage);
   const initialRawHash = win.location?.hash ?? '';
   const initialHashState = parseHashState(initialRawHash);
+  let hasExplicitSite = Boolean(initialHashState.site);
   const store = createStore(createInitialState({ prefs, hash: initialRawHash }));
 
   // Ensure initial offline status reflects runtime navigator.onLine
@@ -1036,6 +1037,7 @@ export function createApp(options = {}) {
    */
   function selectLocation(location) {
     geolocationError = null;
+    hasExplicitSite = false;
     const prevState = store.getState();
     nearestStations =
       stations.length > 0
@@ -1106,6 +1108,7 @@ export function createApp(options = {}) {
     const station = resolveStation(icao);
     if (!station) return;
 
+    hasExplicitSite = true;
     const prevState = store.getState();
     store.setState({
       radarSiteId: station.id,
@@ -1489,14 +1492,19 @@ export function createApp(options = {}) {
       productChanged = true;
     }
 
-    if (parsed.site && parsed.site !== current.radarSiteId) {
+    if (parsed.site) {
       const validStation = stations.length > 0 ? resolveStation(parsed.site) : null;
       if (stations.length === 0 || validStation) {
-        patch.radarSiteId = parsed.site;
-        patch.radarElevationNumber = null;
-        patch.recentSiteIds = prependRecentSite(current.recentSiteIds, parsed.site);
-        siteChanged = true;
+        hasExplicitSite = true;
+        if (parsed.site !== current.radarSiteId) {
+          patch.radarSiteId = parsed.site;
+          patch.radarElevationNumber = null;
+          patch.recentSiteIds = prependRecentSite(current.recentSiteIds, parsed.site);
+          siteChanged = true;
+        }
       }
+    } else if (locationChanged) {
+      hasExplicitSite = false;
     }
 
     if (Object.keys(patch).length > 0) {
@@ -1715,8 +1723,7 @@ export function createApp(options = {}) {
         );
 
         let activeSiteId = current.radarSiteId;
-        const hashExplicitSite = Boolean(initialHashState.site);
-        if (!hashExplicitSite) {
+        if (!hasExplicitSite) {
           activeSiteId = nearestStations[0]?.station.id ?? current.radarSiteId;
         } else if (!getStationById(stations, activeSiteId)) {
           activeSiteId = nearestStations[0]?.station.id ?? current.radarSiteId;
