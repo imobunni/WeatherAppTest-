@@ -10,7 +10,7 @@
   --bg-canvas: #0B1117;
   --bg-surface: #111922;
   --bg-elevated: #17222E;
-  --bg-glass: rgba(13, 20, 28, 0.86);
+  --bg-glass: rgba(13, 20, 28, 0.95);
   --bg-hover: rgba(226, 232, 240, 0.06);
 
   /* Hairlines & Controls */
@@ -21,7 +21,7 @@
   /* Typography Ink (WCAG AA >= 4.5:1 across canvas, surface, elevated) */
   --text-primary: #F1F5F9;
   --text-secondary: #94A3B8;
-  --text-muted: #8496AA;
+  --text-muted: #8FA2B8;
 
   /* Precision Instrument Accents */
   --accent-sky: #38BDF8;
@@ -69,7 +69,7 @@
   --bg-canvas: #F5F7FA;
   --bg-surface: #FFFFFF;
   --bg-elevated: #EEF2F6;
-  --bg-glass: rgba(255, 255, 255, 0.90);
+  --bg-glass: rgba(255, 255, 255, 0.95);
   --bg-hover: rgba(15, 23, 42, 0.05);
 
   /* Hairlines & Controls */
@@ -80,7 +80,7 @@
   /* Typography Ink (WCAG AA >= 4.5:1 on #FFFFFF and #EEF2F6) */
   --text-primary: #0F172A;
   --text-secondary: #475569;
-  --text-muted: #5A6B82;
+  --text-muted: #526378;
 
   /* Precision Instrument Accents */
   --accent-sky: #0369A1;
