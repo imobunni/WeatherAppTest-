@@ -15,8 +15,8 @@
 
   /* Hairlines & Controls */
   --border-hairline: rgba(226, 232, 240, 0.10);
-  --border-strong: rgba(226, 232, 240, 0.22);
-  --border-control: rgba(148, 163, 184, 0.42);
+  --border-strong: #6E8098;
+  --border-control: #7B8DA5;
 
   /* Typography Ink (WCAG AA >= 4.5:1 across canvas, surface, elevated) */
   --text-primary: #F1F5F9;
@@ -41,6 +41,15 @@
   --aqi-unhealthy: #EF4444;
   --aqi-very-unhealthy: #A855F7;
   --aqi-hazardous: #E11D48;
+
+  /* Semantic Weather Icon Tokens (Dark, >= 3:1 across canvas, surface, elevated) */
+  --icon-sun: #F59E0B;
+  --icon-moon: #BAE6FD;
+  --icon-moon-stroke: #7DD3FC;
+  --icon-cloud: #94A3B8;
+  --icon-rain: #38BDF8;
+  --icon-snow: #BAE6FD;
+  --icon-ice: #2DD4BF;
 
   /* Neutral Shadows (no colored glow) */
   --shadow-popover: 0 12px 32px rgba(0, 0, 0, 0.45);
@@ -74,8 +83,8 @@
 
   /* Hairlines & Controls */
   --border-hairline: rgba(15, 23, 42, 0.10);
-  --border-strong: rgba(15, 23, 42, 0.20);
-  --border-control: rgba(15, 23, 42, 0.36);
+  --border-strong: #64748B;
+  --border-control: #526277;
 
   /* Typography Ink (WCAG AA >= 4.5:1 on #FFFFFF and #EEF2F6) */
   --text-primary: #0F172A;
@@ -100,6 +109,15 @@
   --aqi-unhealthy: #B91C1C;
   --aqi-very-unhealthy: #7E22CE;
   --aqi-hazardous: #881337;
+
+  /* Semantic Weather Icon Tokens (Light, >= 3:1 across canvas, surface, elevated) */
+  --icon-sun: #B45309;
+  --icon-moon: #1D4ED8;
+  --icon-moon-stroke: #1E40AF;
+  --icon-cloud: #475569;
+  --icon-rain: #0369A1;
+  --icon-snow: #0284C7;
+  --icon-ice: #0F766E;
 
   /* Neutral Shadows */
   --shadow-popover: 0 12px 28px rgba(15, 23, 42, 0.14);

@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { WMO_CODES, getWmoInfo } from '../../src/api/wmoCodes.js';
 import {
@@ -20,7 +22,7 @@ import {
   getVisibilityLabel,
   svgEl
 } from '../../src/ui/dom.js';
-import { UI_ICON_KEYS, createUiIcon, createWeatherIcon } from '../../src/ui/icons.js';
+import { UI_ICON_KEYS, WMO_ICON_KEYS, createUiIcon, createWeatherIcon } from '../../src/ui/icons.js';
 
 describe('src/ui/dom.js & src/ui/icons.js', () => {
   describe('Safe DOM builders (el, svgEl, clear)', () => {
@@ -236,6 +238,119 @@ describe('src/ui/dom.js & src/ui/icons.js', () => {
 
       const arrow = createUiIcon('compassArrow', { size: 20, rotateDeg: 326 });
       expect(arrow.outerHTML).toContain('rotate(326');
+    });
+
+    it('uses theme-aware var(--icon-*) tokens with zero hardcoded hex colors across all WMO icons', () => {
+      for (const key of WMO_ICON_KEYS) {
+        const svg = createWeatherIcon(key, { size: 24 });
+        expect(svg.outerHTML, `hardcoded hex color found in WMO icon "${key}"`).not.toMatch(/#[0-9a-fA-F]{3,8}/);
+      }
+
+      const sunSvg = createWeatherIcon('clear-day');
+      expect(sunSvg.outerHTML).toContain('var(--icon-sun)');
+
+      const moonSvg = createWeatherIcon('clear-night');
+      expect(moonSvg.outerHTML).toContain('var(--icon-moon)');
+      expect(moonSvg.outerHTML).toContain('var(--icon-moon-stroke)');
+
+      const rainSvg = createWeatherIcon('rain-moderate');
+      expect(rainSvg.outerHTML).toContain('var(--icon-rain)');
+
+      const snowSvg = createWeatherIcon('snow-slight');
+      expect(snowSvg.outerHTML).toContain('var(--icon-snow)');
+
+      const fogSvg = createWeatherIcon('fog');
+      expect(fogSvg.outerHTML).toContain('var(--icon-cloud)');
+
+      const iceSvg = createWeatherIcon('freezing-rain-light');
+      expect(iceSvg.outerHTML).toContain('var(--icon-ice)');
+    });
+  });
+
+  describe('Theme contrast tokens & search focus ring CSS', () => {
+    /**
+     * @param {string} hex
+     * @returns {number}
+     */
+    function relativeLuminance(hex) {
+      const clean = hex.replace('#', '');
+      const r = parseInt(clean.slice(0, 2), 16) / 255;
+      const g = parseInt(clean.slice(2, 4), 16) / 255;
+      const b = parseInt(clean.slice(4, 6), 16) / 255;
+      const linearize = (/** @type {number} */ c) => (c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
+      return 0.2126 * linearize(r) + 0.7152 * linearize(g) + 0.0722 * linearize(b);
+    }
+
+    /**
+     * @param {string} hexA
+     * @param {string} hexB
+     * @returns {number}
+     */
+    function contrastRatio(hexA, hexB) {
+      const l1 = relativeLuminance(hexA);
+      const l2 = relativeLuminance(hexB);
+      return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+    }
+
+    /**
+     * @param {string} cssBlock
+     * @returns {Record<string, string>}
+     */
+    function parseTokens(cssBlock) {
+      /** @type {Record<string, string>} */
+      const tokens = {};
+      for (const match of cssBlock.matchAll(/(--[a-z0-9-]+)\s*:\s*([^;]+);/gi)) {
+        tokens[match[1]] = match[2].trim();
+      }
+      return tokens;
+    }
+
+    it('keeps --border-control, --border-strong, and all --icon-* tokens >= 3.0:1 across dark and light surfaces', () => {
+      const css = readFileSync(resolve(process.cwd(), 'styles/tokens.css'), 'utf8');
+      const darkMatch = css.match(/:root,\s*\[data-theme="dark"\]\s*\{([\s\S]*?)\}/);
+      const lightMatch = css.match(/\[data-theme="light"\]\s*\{([\s\S]*?)\}/);
+      expect(darkMatch).toBeTruthy();
+      expect(lightMatch).toBeTruthy();
+
+      const surfaces = ['--bg-canvas', '--bg-surface', '--bg-elevated'];
+      const checkedTokens = [
+        '--border-strong',
+        '--border-control',
+        '--icon-sun',
+        '--icon-moon',
+        '--icon-moon-stroke',
+        '--icon-cloud',
+        '--icon-rain',
+        '--icon-snow',
+        '--icon-ice'
+      ];
+
+      for (const [themeName, block] of /** @type {const} */ ([
+        ['dark', darkMatch?.[1] ?? ''],
+        ['light', lightMatch?.[1] ?? '']
+      ])) {
+        const tokens = parseTokens(block);
+        for (const token of checkedTokens) {
+          const fg = tokens[token];
+          expect(fg, `${themeName} ${token} should be an opaque hex color`).toMatch(/^#[0-9A-Fa-f]{6}$/);
+          for (const surface of surfaces) {
+            const bg = tokens[surface];
+            const ratio = contrastRatio(fg, bg);
+            expect(
+              ratio,
+              `${themeName} ${token} (${fg}) on ${surface} (${bg}) contrast ${ratio.toFixed(2)}:1 < 3.0:1`
+            ).toBeGreaterThanOrEqual(3.0);
+          }
+        }
+      }
+    });
+
+    it('restores visible focus ring on .search-input-wrap and preserves Forced Colors outline', () => {
+      const css = readFileSync(resolve(process.cwd(), 'styles/weather.css'), 'utf8');
+      expect(css).toMatch(/\.search-input-wrap:has\(\.search-input:focus-visible\)\s*\{[^}]*outline:\s*2px solid var\(--accent-sky\);[^}]*outline-offset:\s*2px;/);
+      expect(css).toMatch(/\.search-input\s*\{[^}]*outline:\s*2px solid transparent;/);
+      expect(css).not.toMatch(/\.search-input\s*\{[^}]*outline:\s*none;/);
+      expect(css).toMatch(/@supports not selector\(:has\(\*\)\)\s*\{[\s\S]*?\.search-input:focus-visible\s*\{[^}]*outline:\s*2px solid var\(--accent-sky\);/);
     });
   });
 });
