@@ -11,6 +11,11 @@
 import { searchLocations } from '../api/geocoding.js';
 import { fetchBatchCurrentWeather } from '../api/openMeteo.js';
 import { getWmoInfo } from '../api/wmoCodes.js';
+import {
+  createComboboxController,
+  createListboxGroup,
+  createPopoverFocusController
+} from './ariaWidgets.js';
 import { clear, el, formatTemp, svgEl } from './dom.js';
 import { createUiIcon, createWeatherIcon } from './icons.js';
 
@@ -91,7 +96,6 @@ export function createSearchHeader(containerEl, callbacks) {
   let currentState = null;
   let listboxOpen = false;
   let favoritesOpen = false;
-  let activeIndex = -1;
   /** @type {Array<{ location: WeatherLocation, tag?: string, group: 'saved' | 'popular' | 'search' }>} */
   let currentOptions = [];
   /** @type {Map<string, BatchCurrentWeatherItem>} */
@@ -116,7 +120,6 @@ export function createSearchHeader(containerEl, callbacks) {
     'aria-autocomplete': 'list',
     'aria-expanded': 'false',
     'aria-controls': 'location-search-listbox',
-    'aria-activedescendant': '',
     'aria-label': 'Search city, state, or ZIP code',
     placeholder: 'Search city, state, or ZIP...',
     autocomplete: 'off',
@@ -145,6 +148,29 @@ export function createSearchHeader(containerEl, callbacks) {
     hidden: true
   });
 
+  const searchStatusEl = el('div', {
+    className: 'search-empty-state',
+    role: 'status',
+    'aria-live': 'polite',
+    hidden: true
+  });
+
+  const searchPanelEl = el(
+    'div',
+    {
+      className: 'search-results-panel',
+      hidden: true
+    },
+    listboxEl,
+    searchStatusEl
+  );
+
+  const combobox = createComboboxController({
+    inputEl: searchInput,
+    listboxEl,
+    statusEl: searchStatusEl
+  });
+
   const comboboxWrap = el(
     'div',
     { className: 'search-combobox' },
@@ -156,7 +182,7 @@ export function createSearchHeader(containerEl, callbacks) {
       clearBtn,
       shortcutHint
     ),
-    listboxEl
+    searchPanelEl
   );
 
   const geoBtn = el(
@@ -194,6 +220,14 @@ export function createSearchHeader(containerEl, callbacks) {
     role: 'region',
     'aria-label': 'Saved locations',
     hidden: true
+  });
+
+  const favoritesFocus = createPopoverFocusController({
+    containerEl: favPopover,
+    triggerEl: favBtn,
+    trapFocus: false,
+    modal: false,
+    onEscape: () => setFavoritesOpen(false, { restoreFocus: true })
   });
 
   const favoritesWrap = el('div', { className: 'favorites-wrap' }, favBtn, favPopover);
@@ -276,43 +310,26 @@ export function createSearchHeader(containerEl, callbacks) {
    */
   function setListboxOpen(open) {
     listboxOpen = open;
+    searchPanelEl.hidden = !open;
     listboxEl.hidden = !open;
-    searchInput.setAttribute('aria-expanded', open ? 'true' : 'false');
+    combobox.setExpanded(open);
     if (!open) {
-      activeIndex = -1;
-      searchInput.setAttribute('aria-activedescendant', '');
+      combobox.setStatus('');
     }
   }
 
   /**
    * @param {boolean} open
+   * @param {{ restoreFocus?: boolean }} [cfg]
    */
-  function setFavoritesOpen(open) {
+  function setFavoritesOpen(open, cfg = {}) {
     favoritesOpen = open;
-    favPopover.hidden = !open;
-    favBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
     if (open) {
       renderFavoritesPopover();
+      favoritesFocus.open();
       loadBatchWeatherForFavorites();
-    }
-  }
-
-  function updateActiveDescendant() {
-    const optionButtons = listboxEl.querySelectorAll('[role="option"]');
-    for (let i = 0; i < optionButtons.length; i++) {
-      const btn = optionButtons[i];
-      const isSelected = i === activeIndex;
-      btn.setAttribute('aria-selected', isSelected ? 'true' : 'false');
-      btn.classList.toggle('is-highlighted', isSelected);
-    }
-    if (activeIndex >= 0 && activeIndex < optionButtons.length) {
-      const activeEl = optionButtons[activeIndex];
-      searchInput.setAttribute('aria-activedescendant', activeEl.id);
-      if (typeof activeEl.scrollIntoView === 'function') {
-        activeEl.scrollIntoView({ block: 'nearest' });
-      }
     } else {
-      searchInput.setAttribute('aria-activedescendant', '');
+      favoritesFocus.close({ restoreFocus: Boolean(cfg.restoreFocus) });
     }
   }
 
@@ -342,55 +359,60 @@ export function createSearchHeader(containerEl, callbacks) {
   function renderListbox() {
     clear(listboxEl);
     currentOptions = [];
-    activeIndex = -1;
-    searchInput.setAttribute('aria-activedescendant', '');
+    combobox.clearActive();
 
     const trimmed = searchInput.value.trim();
 
     if (trimmed.length < 2) {
+      combobox.setStatus('');
       const favorites = currentState?.favorites ?? [];
       if (favorites.length > 0) {
-        listboxEl.appendChild(el('div', { className: 'search-group-heading' }, 'Saved Cities'));
+        /** @type {HTMLButtonElement[]} */
+        const savedButtons = [];
         for (let i = 0; i < favorites.length; i++) {
           const fav = favorites[i];
           const optIdx = currentOptions.length;
           currentOptions.push({ location: fav, group: 'saved', tag: 'Saved' });
-          listboxEl.appendChild(buildOptionButton(fav, optIdx, 'Saved'));
+          savedButtons.push(buildOptionButton(fav, optIdx, 'Saved'));
         }
+        listboxEl.appendChild(
+          createListboxGroup('search-group-saved', 'Saved Cities', savedButtons)
+        );
       }
 
-      listboxEl.appendChild(el('div', { className: 'search-group-heading' }, 'Popular US Radar Cities'));
+      /** @type {HTMLButtonElement[]} */
+      const popularButtons = [];
       for (let i = 0; i < POPULAR_RADAR_CITIES.length; i++) {
         const city = POPULAR_RADAR_CITIES[i];
         const optIdx = currentOptions.length;
         currentOptions.push({ location: city, group: 'popular', tag: city.radarSiteId });
-        listboxEl.appendChild(buildOptionButton(city, optIdx, city.radarSiteId));
+        popularButtons.push(buildOptionButton(city, optIdx, city.radarSiteId));
       }
+      listboxEl.appendChild(
+        createListboxGroup('search-group-popular', 'Popular US Radar Cities', popularButtons)
+      );
       return;
     }
 
     if (searchLoading) {
-      listboxEl.appendChild(el('div', { className: 'search-empty-state', role: 'status' }, 'Searching locations...'));
+      combobox.setStatus('Searching locations...');
       return;
     }
 
     if (searchErrorMsg) {
-      listboxEl.appendChild(el('div', { className: 'search-empty-state', role: 'status' }, searchErrorMsg));
+      combobox.setStatus(searchErrorMsg);
       return;
     }
 
     // Search results rendered via currentSearchResults
     if (lastSearchResults.length === 0) {
-      listboxEl.appendChild(
-        el(
-          'div',
-          { className: 'search-empty-state', role: 'status' },
-          `No locations found for '${trimmed}'. Try 'City, ST' or a 5-digit ZIP code.`
-        )
+      combobox.setStatus(
+        `No locations found for '${trimmed}'. Try 'City, ST' or a 5-digit ZIP code.`
       );
       return;
     }
 
+    combobox.setStatus('');
     for (let i = 0; i < lastSearchResults.length; i++) {
       const loc = lastSearchResults[i];
       const optIdx = currentOptions.length;
@@ -407,7 +429,7 @@ export function createSearchHeader(containerEl, callbacks) {
    */
   function buildOptionButton(loc, idx, tag) {
     const subtitle = formatLocationSubtitle(loc);
-    return el(
+    const btn = el(
       'button',
       {
         type: 'button',
@@ -415,6 +437,7 @@ export function createSearchHeader(containerEl, callbacks) {
         className: 'search-option',
         'data-testid': 'location-search-option',
         role: 'option',
+        tabindex: '-1',
         'aria-selected': 'false',
         onClick: () => handleSelectOption(loc)
       },
@@ -426,6 +449,8 @@ export function createSearchHeader(containerEl, callbacks) {
       ),
       tag ? el('span', { className: 'search-option-tag' }, tag) : null
     );
+    combobox.prepareOption(btn);
+    return btn;
   }
 
   /** @type {WeatherLocation[]} */
@@ -463,6 +488,18 @@ export function createSearchHeader(containerEl, callbacks) {
   }
 
   function renderFavoritesPopover() {
+    const hadFocusInside =
+      favoritesOpen &&
+      document.activeElement instanceof Node &&
+      favPopover.contains(document.activeElement);
+    const prevButtons = hadFocusInside
+      ? Array.from(favPopover.querySelectorAll('button'))
+      : [];
+    const prevFocusIdx =
+      hadFocusInside && document.activeElement instanceof HTMLButtonElement
+        ? prevButtons.indexOf(document.activeElement)
+        : -1;
+
     clear(favPopover);
     const favorites = currentState?.favorites ?? [];
     const units = currentState?.units ?? 'imperial';
@@ -471,6 +508,9 @@ export function createSearchHeader(containerEl, callbacks) {
       favPopover.appendChild(
         el('div', { className: 'favorites-empty' }, 'No saved cities yet. Click the star next to a city to save it.')
       );
+      if (hadFocusInside) {
+        favoritesFocus.focusInitial();
+      }
       return;
     }
 
@@ -522,6 +562,15 @@ export function createSearchHeader(containerEl, callbacks) {
       );
 
       favPopover.appendChild(el('div', { className: 'saved-city-row' }, chipBtn, removeBtn));
+    }
+
+    if (hadFocusInside) {
+      const nextButtons = Array.from(favPopover.querySelectorAll('button'));
+      if (prevFocusIdx >= 0 && nextButtons.length > 0) {
+        nextButtons[Math.min(prevFocusIdx, nextButtons.length - 1)].focus();
+      } else {
+        favoritesFocus.focusInitial();
+      }
     }
   }
 
@@ -626,8 +675,7 @@ export function createSearchHeader(containerEl, callbacks) {
         setListboxOpen(true);
       }
       if (currentOptions.length > 0) {
-        activeIndex = (activeIndex + 1) % currentOptions.length;
-        updateActiveDescendant();
+        combobox.moveActive(1);
       }
       return;
     }
@@ -639,15 +687,15 @@ export function createSearchHeader(containerEl, callbacks) {
         setListboxOpen(true);
       }
       if (currentOptions.length > 0) {
-        activeIndex = activeIndex <= 0 ? currentOptions.length - 1 : activeIndex - 1;
-        updateActiveDescendant();
+        combobox.moveActive(-1);
       }
       return;
     }
 
     if (e.key === 'Enter' && listboxOpen && currentOptions.length > 0) {
       e.preventDefault();
-      const idx = activeIndex >= 0 && activeIndex < currentOptions.length ? activeIndex : 0;
+      const activeIdx = combobox.getActiveIndex();
+      const idx = activeIdx >= 0 && activeIdx < currentOptions.length ? activeIdx : 0;
       handleSelectOption(currentOptions[idx].location);
     }
   }
@@ -724,7 +772,6 @@ export function createSearchHeader(containerEl, callbacks) {
   function onDocumentKeyDown(e) {
     if (e.key === 'Escape') {
       if (listboxOpen) setListboxOpen(false);
-      if (favoritesOpen) setFavoritesOpen(false);
     }
   }
 
@@ -799,6 +846,7 @@ export function createSearchHeader(containerEl, callbacks) {
     themeBtn.removeEventListener('click', onThemeClick);
     document.removeEventListener('mousedown', onDocumentMouseDown);
     document.removeEventListener('keydown', onDocumentKeyDown);
+    favoritesFocus.destroy();
     clear(containerEl);
   }
 

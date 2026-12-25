@@ -128,7 +128,7 @@ test.describe('Tier 5 — White-Box Adversarial Regression Suite', () => {
     monitor.assertClean();
   });
 
-  test('T5.4 Escape closes All Sites popover even when focus has moved onto radar-all-sites-btn', async ({ page }) => {
+  test('T5.4 All Sites dialog traps Shift+Tab and Escape closes it even if focus moved onto radar-all-sites-btn', async ({ page }) => {
     const { monitor } = await bootMockedApp(page);
     const allSitesBtn = page.locator('[data-testid="radar-all-sites-btn"]');
     const popover = page.locator('#radar-all-sites-popover');
@@ -136,8 +136,15 @@ test.describe('Tier 5 — White-Box Adversarial Regression Suite', () => {
     await allSitesBtn.click();
     await expect(popover).toBeVisible();
 
-    // Shift+Tab back from filter input onto radar-all-sites-btn (outside #radar-all-sites-popover)
+    // Shift+Tab from filter input wraps inside #radar-all-sites-popover (focus trap)
     await page.keyboard.press('Shift+Tab');
+    const trappedTestId = await page.evaluate(() =>
+      document.activeElement?.getAttribute('data-testid')
+    );
+    expect(trappedTestId).toBe('radar-show-all-markers-checkbox');
+
+    // Even if focus moves programmatically onto radar-all-sites-btn, Escape still closes the popover
+    await allSitesBtn.focus();
     const activeTestId = await page.evaluate(() =>
       document.activeElement?.getAttribute('data-testid')
     );
