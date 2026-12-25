@@ -673,9 +673,10 @@ export function createWeatherPanel(containerEl, callbacks) {
       const rawWidthPct = ((safeHi - safeLo) / globalSpan) * 100;
       const widthPct = Math.max(4, Math.min(100 - leftPct, rawWidthPct));
 
-      const showTodayDot = i === 0 && Number.isFinite(current.temperatureC);
+      const curTempC = current.temperatureC;
+      const showTodayDot = i === 0 && typeof curTempC === 'number' && Number.isFinite(curTempC);
       const curDotPct = showTodayDot
-        ? Math.max(0, Math.min(100, ((current.temperatureC - globalMin) / globalSpan) * 100))
+        ? Math.max(0, Math.min(100, ((curTempC - globalMin) / globalSpan) * 100))
         : 0;
 
       const showProb = typeof prob === 'number' && Number.isFinite(prob) && prob >= 10;
@@ -794,7 +795,11 @@ export function createWeatherPanel(containerEl, callbacks) {
 
     // 1. Wind
     const cardinal = degreesToCardinal16(cur.windDirectionDeg);
-    const windDeg = Number.isFinite(cur.windDirectionDeg) ? Math.round(cur.windDirectionDeg) : 0;
+    const windDeg =
+      typeof cur.windDirectionDeg === 'number' && Number.isFinite(cur.windDirectionDeg)
+        ? Math.round(cur.windDirectionDeg)
+        : null;
+    const windDirText = windDeg !== null ? `${cardinal} ${windDeg}°` : cardinal;
     const windTile = el(
       'div',
       { className: 'metric-tile', 'data-testid': 'metric-wind' },
@@ -805,18 +810,23 @@ export function createWeatherPanel(containerEl, callbacks) {
         { className: 'metric-primary-row' },
         el('div', { className: 'metric-value tabular-nums' }, formatWind(cur.windSpeedKmh, units)),
         ' ',
-        el(
-          'div',
-          { className: 'metric-compass', 'aria-hidden': 'true' },
-          createUiIcon('compassArrow', { size: 18, rotateDeg: windDeg })
-        )
+        windDeg !== null
+          ? el(
+              'div',
+              { className: 'metric-compass', 'aria-hidden': 'true' },
+              createUiIcon('compassArrow', { size: 18, rotateDeg: windDeg })
+            )
+          : null
       ),
       ' ',
-      el('div', { className: 'metric-sub tabular-nums' }, `${cardinal} ${windDeg}° · Gusts ${formatWind(cur.windGustsKmh, units)}`)
+      el('div', { className: 'metric-sub tabular-nums' }, `${windDirText} · Gusts ${formatWind(cur.windGustsKmh, units)}`)
     );
 
     // 2. Humidity & Dew Point
-    const humidityVal = Number.isFinite(cur.relativeHumidity) ? `${Math.round(cur.relativeHumidity)}%` : '—';
+    const humidityVal =
+      typeof cur.relativeHumidity === 'number' && Number.isFinite(cur.relativeHumidity)
+        ? `${Math.round(cur.relativeHumidity)}%`
+        : '—';
     const humidityTile = el(
       'div',
       { className: 'metric-tile', 'data-testid': 'metric-humidity' },
@@ -851,7 +861,8 @@ export function createWeatherPanel(containerEl, callbacks) {
 
     // 4. UV Index
     const uvBand = getUvBand(cur.uvIndex);
-    const uvPct = Number.isFinite(cur.uvIndex) ? Math.max(0, Math.min(100, (cur.uvIndex / 12) * 100)) : 0;
+    const uvIndex = typeof cur.uvIndex === 'number' && Number.isFinite(cur.uvIndex) ? cur.uvIndex : null;
+    const uvPct = uvIndex !== null ? Math.max(0, Math.min(100, (uvIndex / 12) * 100)) : null;
     const uvMaxVal = daily.uvIndexMax[0];
     const uvTile = el(
       'div',
@@ -861,13 +872,15 @@ export function createWeatherPanel(containerEl, callbacks) {
       el(
         'div',
         { className: 'metric-value tabular-nums' },
-        `${Number.isFinite(cur.uvIndex) ? cur.uvIndex.toFixed(1) : '—'} · ${uvBand.label}`
+        `${uvIndex !== null ? uvIndex.toFixed(1) : '—'} · ${uvBand.label}`
       ),
       ' ',
       el(
         'div',
         { className: 'metric-scale-track uv-scale-track', 'aria-hidden': 'true' },
-        el('div', { className: 'metric-scale-marker', style: { left: `${uvPct.toFixed(1)}%` } })
+        uvPct !== null
+          ? el('div', { className: 'metric-scale-marker', style: { left: `${uvPct.toFixed(1)}%` } })
+          : null
       ),
       ' ',
       el(
@@ -1018,7 +1031,10 @@ export function createWeatherPanel(containerEl, callbacks) {
 
     // 8. Precipitation & Cloud Cover
     const precipToday = daily.precipitationSumMm[0] ?? 0;
-    const cloudVal = Number.isFinite(cur.cloudCover) ? `${Math.round(cur.cloudCover)}%` : '—';
+    const cloudVal =
+      typeof cur.cloudCover === 'number' && Number.isFinite(cur.cloudCover)
+        ? `${Math.round(cur.cloudCover)}%`
+        : '—';
     const precipTile = el(
       'div',
       { className: 'metric-tile', 'data-testid': 'metric-precip' },

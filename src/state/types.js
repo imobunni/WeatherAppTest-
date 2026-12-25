@@ -89,25 +89,25 @@
  * @typedef {Object} CurrentWeather
  * @property {string} time
  * @property {number} interval
- * @property {number} temperatureC
- * @property {number} relativeHumidity
- * @property {number} apparentTemperatureC
+ * @property {number | null} temperatureC
+ * @property {number | null} relativeHumidity
+ * @property {number | null} apparentTemperatureC
  * @property {boolean} isDay
- * @property {number} precipitationMm
- * @property {number} rainMm
- * @property {number} showersMm
- * @property {number} snowfallCm
+ * @property {number | null} precipitationMm
+ * @property {number | null} rainMm
+ * @property {number | null} showersMm
+ * @property {number | null} snowfallCm
  * @property {number} weatherCode
- * @property {number} cloudCover
- * @property {number} pressureMslHpa
- * @property {number} surfacePressureHpa
- * @property {number} windSpeedKmh
- * @property {number} windDirectionDeg
- * @property {number} windGustsKmh
- * @property {number} dewPointC
- * @property {number} visibilityM
- * @property {number} uvIndex
- * @property {number} precipitationProbability
+ * @property {number | null} cloudCover
+ * @property {number | null} pressureMslHpa
+ * @property {number | null} surfacePressureHpa
+ * @property {number | null} windSpeedKmh
+ * @property {number | null} windDirectionDeg
+ * @property {number | null} windGustsKmh
+ * @property {number | null} dewPointC
+ * @property {number | null} visibilityM
+ * @property {number | null} uvIndex
+ * @property {number | null} precipitationProbability
  *
  * @typedef {Object} HourlyForecastData
  * @property {string[]} time
@@ -191,7 +191,7 @@
  * @property {number} fetchedAtMs
  *
  * @typedef {Object} BatchCurrentWeatherItem
- * @property {number} temperatureC
+ * @property {number | null} temperatureC
  * @property {number} weatherCode
  * @property {boolean} isDay
  *
