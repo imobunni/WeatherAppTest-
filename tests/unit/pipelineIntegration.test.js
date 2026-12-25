@@ -1495,4 +1495,137 @@ describe('src/main.js app integration & keyboard shortcuts', () => {
 
     app.destroy();
   });
+
+  it('updates lastWrittenHash on external hashchange so browser back/forward navigation restores state without duplicating reloads or overwriting history', async () => {
+    const stations = [
+      {
+        id: 'KTLX',
+        name: 'Oklahoma City',
+        state: 'OK',
+        county: 'Oklahoma',
+        lat: 35.3331,
+        lon: -97.2778,
+        elevM: 370,
+        type: 'WSR-88D',
+        region: 'CONUS'
+      },
+      {
+        id: 'KJAX',
+        name: 'Jacksonville',
+        state: 'FL',
+        county: 'Duval',
+        lat: 30.4847,
+        lon: -81.7019,
+        elevM: 10,
+        type: 'WSR-88D',
+        region: 'CONUS'
+      }
+    ];
+    const synthKtlx = buildSyntheticSplitCutVolume('KTLX');
+    const synthKjax = buildSyntheticSplitCutVolume('KJAX');
+
+    /** @type {Array<{ lat: number, lon: number }>} */
+    const weatherCalls = [];
+    /** @type {string[]} */
+    const radarListCalls = [];
+
+    const app = createApp({
+      leaflet: RealLeaflet,
+      workerBridge: createRadarWorkerBridge({ useWorker: false }),
+      loadStationsFn: async () => /** @type {any} */ (stations),
+      fetchLiveRadarStatusesFn: async () => new Map(),
+      fetchWeatherForecastFn: async (lat, lon) => {
+        weatherCalls.push({ lat, lon });
+        throw new Error('Weather offline');
+      },
+      fetchAirQualityFn: async () => {
+        throw new Error('AQ offline');
+      },
+      listRecentScansFn: async (icao) => {
+        radarListCalls.push(icao);
+        const bytes = icao === 'KJAX' ? synthKjax.fullBytes : synthKtlx.fullBytes;
+        return [
+          {
+            key: `2026/12/24/${icao}/${icao}20261224_120000_V06`,
+            url: `https://unidata-nexrad-level2.s3.amazonaws.com/2026/12/24/${icao}/${icao}20261224_120000_V06`,
+            icao,
+            size: bytes.byteLength,
+            lastModifiedIso: '2026-12-24T12:01:00Z',
+            scanTimeMs: Date.UTC(2026, 11, 24, 12, 0, 0)
+          }
+        ];
+      },
+      fetchScanRangeFn: async (scan, start, end) => {
+        const bytes = scan.icao === 'KJAX' ? synthKjax.fullBytes : synthKtlx.fullBytes;
+        return bytes.subarray(start, end + 1);
+      }
+    });
+
+    await app.stationsReady;
+    await vi.waitFor(() => {
+      expect(radarListCalls).toEqual(['KTLX']);
+      expect(weatherCalls.length).toBe(1);
+    });
+
+    const initialHash = window.location.hash;
+    expect(initialHash).toContain('site=KTLX');
+    expect(app.store.getState().location.name).toBe('Oklahoma City');
+    expect(app.store.getState().radarSiteId).toBe('KTLX');
+    expect(app.store.getState().units).toBe('imperial');
+    expect(app.store.getState().radarProduct).toBe('REF');
+
+    const replaceStateSpy = vi.spyOn(window.history, 'replaceState');
+
+    // Navigate externally to Jacksonville (KJAX, metric, VEL)
+    const jaxHash = '#site=KJAX&lat=30.3322&lon=-81.6557&name=Jacksonville&units=metric&prod=VEL';
+    window.location.hash = jaxHash;
+    window.dispatchEvent(new HashChangeEvent('hashchange'));
+
+    expect(app.store.getState().location.name).toBe('Jacksonville');
+    expect(app.store.getState().radarSiteId).toBe('KJAX');
+    expect(app.store.getState().units).toBe('metric');
+    expect(app.store.getState().radarProduct).toBe('VEL');
+    await vi.waitFor(() => {
+      expect(radarListCalls).toEqual(['KTLX', 'KJAX']);
+      expect(weatherCalls.length).toBe(2);
+    });
+    expect(replaceStateSpy).not.toHaveBeenCalled();
+
+    // Simulate browser Back to the initial Oklahoma City hash
+    window.location.hash = initialHash;
+    window.dispatchEvent(new HashChangeEvent('hashchange'));
+
+    expect(app.store.getState().location.name).toBe('Oklahoma City');
+    expect(app.store.getState().radarSiteId).toBe('KTLX');
+    expect(app.store.getState().units).toBe('imperial');
+    expect(app.store.getState().radarProduct).toBe('REF');
+    await vi.waitFor(() => {
+      expect(radarListCalls).toEqual(['KTLX', 'KJAX', 'KTLX']);
+      expect(weatherCalls.length).toBe(3);
+    });
+    expect(replaceStateSpy).not.toHaveBeenCalled();
+
+    // Duplicate hashchange with the same hash must not trigger extra reloads
+    window.dispatchEvent(new HashChangeEvent('hashchange'));
+    await new Promise((r) => setTimeout(r, 20));
+    expect(radarListCalls).toEqual(['KTLX', 'KJAX', 'KTLX']);
+    expect(weatherCalls.length).toBe(3);
+
+    // Rapid forward -> back -> no-diff hash -> forward sequence keeps lastWrittenHash synced
+    window.location.hash = jaxHash;
+    window.dispatchEvent(new HashChangeEvent('hashchange'));
+    expect(app.store.getState().radarSiteId).toBe('KJAX');
+
+    window.location.hash = initialHash;
+    window.dispatchEvent(new HashChangeEvent('hashchange'));
+    expect(app.store.getState().radarSiteId).toBe('KTLX');
+
+    // External hash that parses to no state diff still updates lastWrittenHash
+    window.location.hash = '#unknown=1';
+    window.dispatchEvent(new HashChangeEvent('hashchange'));
+    expect(app.store.getState().radarSiteId).toBe('KTLX');
+    expect(replaceStateSpy).not.toHaveBeenCalled();
+
+    app.destroy();
+  });
 });

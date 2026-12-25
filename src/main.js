@@ -1455,9 +1455,11 @@ export function createApp(options = {}) {
   // --- Global Listeners (hashchange, online/offline, fullscreenchange, keydown) ---
   function handleHashChange() {
     if (destroyed || !win.location) return;
-    if (win.location.hash === lastWrittenHash) return;
+    const nextHash = win.location.hash;
+    if (nextHash === lastWrittenHash) return;
+    lastWrittenHash = nextHash;
 
-    const parsed = parseHashState(win.location.hash);
+    const parsed = parseHashState(nextHash);
     const current = store.getState();
     /** @type {Partial<AppState>} */
     const patch = {};
