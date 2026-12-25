@@ -16,6 +16,19 @@ const DEG_TO_RAD = Math.PI / 180;
 const RAD_TO_DEG = 180 / Math.PI;
 const MAX_MERCATOR_LAT = 85.05112878;
 const MAX_AZIMUTH_GAP_DEG = 2.0;
+const MAX_POLAR_GRID_CACHE_ENTRIES = 8;
+
+/**
+ * @typedef {{
+ *   pixelIndices: Uint32Array,
+ *   gateIndices: Uint16Array | Uint32Array,
+ *   slotIndices: Uint16Array,
+ *   count: number
+ * }} PolarGrid
+ */
+
+/** @type {Map<string, PolarGrid>} */
+const polarGridCache = new Map();
 
 /**
  * Convert radar slant range (m) at elevation angle (rad) to surface ground arc distance (m)
@@ -174,6 +187,177 @@ function buildAngularLookup(radialsSorted) {
 }
 
 /**
+ * Build a compact polar pixel grid containing only in-disk pixels whose slant range maps
+ * to a valid gate index, precomputing pixel, gate, and angular slot indices.
+ * @param {{
+ *   siteLat: number,
+ *   siteLon: number,
+ *   size: number,
+ *   elevRad: number,
+ *   firstGateRangeM: number,
+ *   gateIntervalM: number,
+ *   gateCount: number,
+ *   firstGateGroundM: number,
+ *   maxGroundM: number,
+ *   westLon: number,
+ *   lonSpan: number,
+ *   yN: number,
+ *   ySpan: number,
+ *   slots: number,
+ *   slotStepDeg: number
+ * }} params
+ * @returns {PolarGrid}
+ */
+function buildPolarGrid(params) {
+  const {
+    siteLat,
+    siteLon,
+    size,
+    elevRad,
+    firstGateRangeM,
+    gateIntervalM,
+    gateCount,
+    firstGateGroundM,
+    maxGroundM,
+    westLon,
+    lonSpan,
+    yN,
+    ySpan,
+    slots,
+    slotStepDeg
+  } = params;
+
+  const lat0Rad = siteLat * DEG_TO_RAD;
+  const sinLat0 = Math.sin(lat0Rad);
+  const cosLat0 = Math.cos(lat0Rad);
+
+  const maxHalfAngle = Math.min(Math.PI / 2, Math.max(0, maxGroundM / (2 * EARTH_RADIUS_M)));
+  const sinMaxHalf = Math.sin(maxHalfAngle);
+  const maxA = sinMaxHalf * sinMaxHalf;
+  const maxATol = maxA * (1 + 1e-12) + 1e-15;
+
+  const minHalfAngle = Math.min(Math.PI / 2, Math.max(0, firstGateGroundM / (2 * EARTH_RADIUS_M)));
+  const sinMinHalf = Math.sin(minHalfAngle);
+  const minA = sinMinHalf * sinMinHalf;
+  const minATol = Math.max(0, minA * (1 - 1e-12) - 1e-15);
+
+  const invGateInterval = 1 / gateIntervalM;
+  const radToSlot = RAD_TO_DEG / slotStepDeg;
+
+  // Precompute column delta-lon trigonometric quantities
+  const sinDLonArr = new Float64Array(size);
+  const cosDLonArr = new Float64Array(size);
+  const sinHalfDLonSqArr = new Float64Array(size);
+
+  for (let px = 0; px < size; px++) {
+    const lonDeg = westLon + ((px + 0.5) / size) * lonSpan;
+    const dLon = (lonDeg - siteLon) * DEG_TO_RAD;
+    sinDLonArr[px] = Math.sin(dLon);
+    cosDLonArr[px] = Math.cos(dLon);
+    const sHalf = Math.sin(dLon * 0.5);
+    sinHalfDLonSqArr[px] = sHalf * sHalf;
+  }
+
+  const totalPixels = size * size;
+  const pixelIndicesBuf = new Uint32Array(totalPixels);
+  const gateIndicesBuf =
+    gateCount > 65535 ? new Uint32Array(totalPixels) : new Uint16Array(totalPixels);
+  const slotIndicesBuf = new Uint16Array(totalPixels);
+  let count = 0;
+
+  for (let py = 0; py < size; py++) {
+    const latDeg = inverseMercatorY(yN - ((py + 0.5) / size) * ySpan);
+    const latRad = latDeg * DEG_TO_RAD;
+    const sinLat = Math.sin(latRad);
+    const cosLat = Math.cos(latRad);
+    const dLat = latRad - lat0Rad;
+    const sinHalfDLat = Math.sin(dLat * 0.5);
+    const sinHalfDLatSq = sinHalfDLat * sinHalfDLat;
+    const cosLat0CosLat = cosLat0 * cosLat;
+
+    if (cosLat0CosLat >= 0 && sinHalfDLatSq > maxATol) {
+      continue;
+    }
+
+    const cosLat0SinLat = cosLat0 * sinLat;
+    const sinLat0CosLat = sinLat0 * cosLat;
+    const rowOffset = py * size;
+
+    for (let px = 0; px < size; px++) {
+      const a = sinHalfDLatSq + cosLat0CosLat * sinHalfDLonSqArr[px];
+      if (a > maxATol || a < minATol) {
+        continue;
+      }
+
+      const clampedA = a <= 0 ? 0 : a >= 1 ? 1 : a;
+      const c = 2 * Math.asin(Math.sqrt(clampedA));
+      const groundM = EARTH_RADIUS_M * c;
+
+      if (groundM > maxGroundM || groundM < firstGateGroundM) {
+        continue;
+      }
+
+      const slantM = groundToSlant(groundM, elevRad);
+      const gateIdx = Math.floor((slantM - firstGateRangeM) * invGateInterval);
+      if (gateIdx < 0 || gateIdx >= gateCount) {
+        continue;
+      }
+
+      const thetaRad = Math.atan2(
+        sinDLonArr[px] * cosLat,
+        cosLat0SinLat - sinLat0CosLat * cosDLonArr[px]
+      );
+      let slotFloat = thetaRad * radToSlot;
+      if (slotFloat < 0) {
+        slotFloat += slots;
+      }
+      let slotIdx = Math.floor(slotFloat);
+      if (slotIdx >= slots || slotIdx < 0) {
+        slotIdx = ((slotIdx % slots) + slots) % slots;
+      }
+
+      pixelIndicesBuf[count] = rowOffset + px;
+      gateIndicesBuf[count] = gateIdx;
+      slotIndicesBuf[count] = slotIdx;
+      count += 1;
+    }
+  }
+
+  return {
+    pixelIndices: pixelIndicesBuf.slice(0, count),
+    gateIndices: gateIndicesBuf.slice(0, count),
+    slotIndices: slotIndicesBuf.slice(0, count),
+    count
+  };
+}
+
+/**
+ * Retrieve a cached PolarGrid or build and store it in the bounded LRU cache.
+ * @param {string} cacheKey
+ * @param {Parameters<typeof buildPolarGrid>[0]} params
+ * @returns {PolarGrid}
+ */
+function getOrBuildPolarGrid(cacheKey, params) {
+  const cached = polarGridCache.get(cacheKey);
+  if (cached !== undefined) {
+    polarGridCache.delete(cacheKey);
+    polarGridCache.set(cacheKey, cached);
+    return cached;
+  }
+
+  const grid = buildPolarGrid(params);
+  polarGridCache.set(cacheKey, grid);
+  while (polarGridCache.size > MAX_POLAR_GRID_CACHE_ENTRIES) {
+    const oldestKey = polarGridCache.keys().next().value;
+    if (oldestKey === undefined) {
+      break;
+    }
+    polarGridCache.delete(oldestKey);
+  }
+  return grid;
+}
+
+/**
  * Rasterize a decoded NEXRAD sweep onto an inverse Web Mercator Y RGBA canvas buffer
  * with exact 4/3 Earth-radius slant/ground projection.
  * @param {DecodedSweep} decodedSweep
@@ -268,85 +452,59 @@ export function rasterizeSweep(decodedSweep, options) {
 
   const { table: radialLut, slots, slotStepDeg } = buildAngularLookup(radials);
   const momentGates = radials.map((r) => r.moments[product]?.gates ?? null);
-
-  const lat0Rad = siteLat * DEG_TO_RAD;
-  const sinLat0 = Math.sin(lat0Rad);
-  const cosLat0 = Math.cos(lat0Rad);
-
-  // Precompute column delta-lon trigonometric quantities
-  const dLonArr = new Float64Array(size);
-  const sinDLonArr = new Float64Array(size);
-  const cosDLonArr = new Float64Array(size);
-  const sinHalfDLonSqArr = new Float64Array(size);
-
-  for (let px = 0; px < size; px++) {
-    const lonDeg = westLon + ((px + 0.5) / size) * lonSpan;
-    const dLon = (lonDeg - siteLon) * DEG_TO_RAD;
-    dLonArr[px] = dLon;
-    sinDLonArr[px] = Math.sin(dLon);
-    cosDLonArr[px] = Math.cos(dLon);
-    const sHalf = Math.sin(dLon * 0.5);
-    sinHalfDLonSqArr[px] = sHalf * sHalf;
+  /** @type {Array<Uint8Array | Uint16Array | null>} */
+  const slotGates = new Array(slots);
+  for (let s = 0; s < slots; s++) {
+    const radialIdx = radialLut[s];
+    slotGates[s] = radialIdx >= 0 ? momentGates[radialIdx] : null;
   }
 
-  for (let py = 0; py < size; py++) {
-    const latDeg = inverseMercatorY(yN - ((py + 0.5) / size) * ySpan);
-    const latRad = latDeg * DEG_TO_RAD;
-    const sinLat = Math.sin(latRad);
-    const cosLat = Math.cos(latRad);
-    const dLat = latRad - lat0Rad;
-    const sinHalfDLat = Math.sin(dLat * 0.5);
-    const sinHalfDLatSq = sinHalfDLat * sinHalfDLat;
-    const cosLat0CosLat = cosLat0 * cosLat;
-    const rowOffset = py * size;
+  const gridCacheKey = `${siteLat}|${siteLon}|${size}|${elevAngleDeg}|${firstGateRangeM}|${gateIntervalM}|${gateCount}|${slots}`;
+  const polarGrid = getOrBuildPolarGrid(gridCacheKey, {
+    siteLat,
+    siteLon,
+    size,
+    elevRad,
+    firstGateRangeM,
+    gateIntervalM,
+    gateCount,
+    firstGateGroundM,
+    maxGroundM,
+    westLon,
+    lonSpan,
+    yN,
+    ySpan,
+    slots,
+    slotStepDeg
+  });
 
-    for (let px = 0; px < size; px++) {
-      const a = sinHalfDLatSq + cosLat0CosLat * sinHalfDLonSqArr[px];
-      const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(Math.max(0, 1 - a)));
-      const groundM = EARTH_RADIUS_M * c;
+  const { pixelIndices, gateIndices, slotIndices, count } = polarGrid;
+  for (let i = 0; i < count; i++) {
+    const gates = slotGates[slotIndices[i]];
+    if (gates === null) {
+      continue;
+    }
 
-      if (groundM > maxGroundM || groundM < firstGateGroundM) {
-        continue;
-      }
+    const gateIdx = gateIndices[i];
+    if (gateIdx >= gates.length) {
+      continue;
+    }
 
-      const slantM = groundToSlant(groundM, elevRad);
-      const gateIdx = Math.floor((slantM - firstGateRangeM) / gateIntervalM);
-      if (gateIdx < 0 || gateIdx >= gateCount) {
-        continue;
-      }
+    const raw = gates[gateIdx];
+    if (raw === 0) {
+      continue;
+    }
 
-      const thetaRad = Math.atan2(
-        sinDLonArr[px] * cosLat,
-        cosLat0 * sinLat - sinLat0 * cosLat * cosDLonArr[px]
-      );
-      const thetaDeg = ((thetaRad * RAD_TO_DEG) % 360 + 360) % 360;
-      const slotIdx = Math.floor(thetaDeg / slotStepDeg) % slots;
-      const radialIdx = radialLut[slotIdx];
-      if (radialIdx < 0) {
-        continue;
-      }
+    let color = 0;
+    if (raw < lutLen) {
+      color = lut[raw];
+    } else {
+      const physical = sweepScale === 0 ? raw : (raw - sweepOffset) / sweepScale;
+      color = getColorForPhysicalValue(product, physical, { showClearAir });
+    }
 
-      const gates = momentGates[radialIdx];
-      if (!gates || gateIdx >= gates.length) {
-        continue;
-      }
-
-      const raw = gates[gateIdx];
-      if (raw === 0) {
-        continue;
-      }
-
-      let color = 0;
-      if (raw < lutLen) {
-        color = lut[raw];
-      } else {
-        const physical = sweepScale === 0 ? raw : (raw - sweepOffset) / sweepScale;
-        color = getColorForPhysicalValue(product, physical, { showClearAir });
-      }
-
-      if (color !== 0) {
-        rgba32[rowOffset + px] = color;
-      }
+    if (color !== 0) {
+      rgba32[pixelIndices[i]] = color;
     }
   }
 
