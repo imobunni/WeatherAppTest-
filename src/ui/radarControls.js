@@ -150,6 +150,29 @@ function formatUtcHm(epochMs) {
 }
 
 /**
+ * Build human-readable aria-valuetext for the frame scrubber slider.
+ * @param {number} index
+ * @param {number} count
+ * @param {number[] | undefined} frameTimesMs
+ * @param {string | undefined} timezone
+ * @returns {string}
+ */
+function formatFrameValueText(index, count, frameTimesMs, timezone) {
+  if (count <= 0) {
+    return 'No frames';
+  }
+  const clampedIdx = Math.max(0, Math.min(count - 1, index));
+  const base = `Frame ${clampedIdx + 1} of ${count}`;
+  const frameTimeMs = Array.isArray(frameTimesMs) ? frameTimesMs[clampedIdx] : undefined;
+  if (typeof frameTimeMs === 'number' && Number.isFinite(frameTimeMs)) {
+    const utcStr = formatUtcHm(frameTimeMs);
+    const localStr = timezone ? formatLocalTime(frameTimeMs, timezone, { includeZone: true }) : '';
+    return localStr ? `${base}, ${utcStr} (${localStr})` : `${base}, ${utcStr}`;
+  }
+  return base;
+}
+
+/**
  * Mount the radar map top-right toolbar and bottom HUD deck + NWS legend.
  * @param {HTMLElement} overlayHostEl
  * @param {RadarControlsCallbacks} callbacks
@@ -165,6 +188,11 @@ export function createRadarControls(overlayHostEl, callbacks) {
   let lastFullscreenState = null;
   /** @type {boolean | null} */
   let lastPlayingState = null;
+  let lastFrameCount = 0;
+  /** @type {number[] | undefined} */
+  let lastFrameTimesMs;
+  /** @type {string | undefined} */
+  let lastTimezone;
 
   /**
    * @param {Event} e
@@ -275,6 +303,7 @@ export function createRadarControls(overlayHostEl, callbacks) {
       type: 'button',
       className: 'radar-hud-drawer-btn',
       'data-testid': 'radar-hud-drawer-btn',
+      'aria-controls': 'radar-controls-drawer',
       'aria-expanded': 'false',
       onClick: () => {
         mobileControlsExpanded = !mobileControlsExpanded;
@@ -367,10 +396,15 @@ export function createRadarControls(overlayHostEl, callbacks) {
     step: '1',
     value: '0',
     'aria-label': 'Radar animation frame',
+    'aria-valuetext': 'No frames',
     onInput: (/** @type {Event} */ e) => {
       if (e.target instanceof HTMLInputElement) {
         const idx = Number.parseInt(e.target.value, 10);
         if (Number.isFinite(idx)) {
+          frameSlider.setAttribute(
+            'aria-valuetext',
+            formatFrameValueText(idx, lastFrameCount, lastFrameTimesMs, lastTimezone)
+          );
           callbacks.onFrameScrub(idx);
         }
       }
@@ -385,7 +419,7 @@ export function createRadarControls(overlayHostEl, callbacks) {
       type: 'button',
       className: 'radar-ctrl-btn',
       'data-testid': 'radar-speed-btn',
-      'aria-label': 'Loop playback speed',
+      'aria-label': '1× playback speed',
       onClick: () => callbacks.onCycleSpeed()
     },
     '1×'
@@ -412,11 +446,14 @@ export function createRadarControls(overlayHostEl, callbacks) {
     step: '5',
     value: '80',
     'aria-label': 'Radar overlay opacity',
+    'aria-valuetext': '80%',
     onInput: (/** @type {Event} */ e) => {
       if (e.target instanceof HTMLInputElement) {
         const pct = Number(e.target.value);
         if (Number.isFinite(pct)) {
-          opacityValueEl.textContent = `${Math.round(pct)}%`;
+          const roundedPct = Math.round(pct);
+          opacityValueEl.textContent = `${roundedPct}%`;
+          opacitySlider.setAttribute('aria-valuetext', `${roundedPct}%`);
           callbacks.onOpacityChange(Math.max(0.2, Math.min(1, pct / 100)));
         }
       }
@@ -448,7 +485,7 @@ export function createRadarControls(overlayHostEl, callbacks) {
 
   const collapsibleControlsEl = el(
     'div',
-    { className: 'radar-controls-collapsible' },
+    { id: 'radar-controls-drawer', className: 'radar-controls-collapsible' },
     productGroupEl,
     tiltSelect,
     playbackGroupEl,
@@ -631,10 +668,17 @@ export function createRadarControls(overlayHostEl, callbacks) {
     const count = Math.max(0, nextState.frameCount);
     const maxIdx = Math.max(0, count - 1);
     const clampedIdx = count > 0 ? Math.max(0, Math.min(maxIdx, nextState.frameIndex)) : 0;
+    lastFrameCount = count;
+    lastFrameTimesMs = nextState.frameTimesMs;
+    lastTimezone = nextState.timezone;
     frameSlider.min = '0';
     frameSlider.max = String(maxIdx);
     frameSlider.value = String(clampedIdx);
     frameSlider.disabled = count <= 1;
+    frameSlider.setAttribute(
+      'aria-valuetext',
+      formatFrameValueText(clampedIdx, count, nextState.frameTimesMs, nextState.timezone)
+    );
     frameCounterEl.textContent = count > 0 ? `${clampedIdx + 1} / ${count}` : '0 / 0';
 
     playBtn.setAttribute('aria-pressed', nextState.isPlaying ? 'true' : 'false');
@@ -645,11 +689,14 @@ export function createRadarControls(overlayHostEl, callbacks) {
       playBtn.appendChild(createUiIcon(nextState.isPlaying ? 'pause' : 'play', { size: 14 }));
     }
 
-    speedBtn.textContent = `${nextState.speedMultiplier}×`;
+    const speedLabel = `${nextState.speedMultiplier}×`;
+    speedBtn.textContent = speedLabel;
+    speedBtn.setAttribute('aria-label', `${speedLabel} playback speed`);
 
     // Opacity & Clear-Air
     const pct = Math.round(Math.max(0.2, Math.min(1, nextState.opacity)) * 100);
     opacitySlider.value = String(pct);
+    opacitySlider.setAttribute('aria-valuetext', `${pct}%`);
     opacityValueEl.textContent = `${pct}%`;
     clearAirBtn.setAttribute('aria-pressed', nextState.clearAir ? 'true' : 'false');
 
