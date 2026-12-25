@@ -208,6 +208,72 @@ describe('Weather UI Modules (weatherPanel, searchHeader, statusBanner)', () => 
       panel.destroy();
     });
 
+    it('renders .weather-hero and .hourly-section children in visual DOM order (headings before forecast data)', () => {
+      const host = document.createElement('div');
+      document.body.appendChild(host);
+
+      const panel = createWeatherPanel(host, {
+        onToggleFavorite: vi.fn(),
+        onFocusRadarSite: vi.fn()
+      });
+
+      const state = createInitialState({ hash: '' });
+      state.forecast = makeForecastFixture();
+      state.airQuality = makeAirQualityFixture();
+
+      panel.update({
+        ...state,
+        nearestStation: {
+          station: {
+            id: 'KTLX',
+            name: 'Oklahoma City',
+            state: 'OK',
+            county: 'Oklahoma',
+            lat: 35.3331,
+            lon: -97.2778,
+            elevM: 370,
+            type: 'WSR-88D',
+            region: 'CONUS'
+          },
+          distanceKm: 26.2,
+          bearingDeg: 125,
+          cardinal: 'SE'
+        }
+      });
+
+      const hero = host.querySelector('[data-testid="current-weather-hero"]');
+      const heroChildClasses = Array.from(hero?.children ?? []).map((el) => el.className);
+      expect(heroChildClasses).toEqual(['hero-location-row', 'hero-primary-row', 'hero-radar-row']);
+
+      const cityHeading = host.querySelector('.weather-hero h1');
+      const currentTemp = host.querySelector('[data-testid="current-temp"]');
+      expect(cityHeading && currentTemp).toBeTruthy();
+      expect(
+        Boolean(
+          cityHeading &&
+            currentTemp &&
+            cityHeading.compareDocumentPosition(currentTemp) & Node.DOCUMENT_POSITION_FOLLOWING
+        )
+      ).toBe(true);
+
+      const hourly = host.querySelector('[data-testid="hourly-forecast"]');
+      const hourlyChildClasses = Array.from(hourly?.children ?? []).map((el) => el.className);
+      expect(hourlyChildClasses).toEqual(['section-header', 'hourly-chart-wrap', 'hourly-strip']);
+
+      const hourlyHeading = hourly?.querySelector('h2');
+      const hourlyStrip = hourly?.querySelector('.hourly-strip');
+      expect(hourlyHeading && hourlyStrip).toBeTruthy();
+      expect(
+        Boolean(
+          hourlyHeading &&
+            hourlyStrip &&
+            hourlyHeading.compareDocumentPosition(hourlyStrip) & Node.DOCUMENT_POSITION_FOLLOWING
+        )
+      ).toBe(true);
+
+      panel.destroy();
+    });
+
     it('handles airQuality: null and polar night cleanly without NaN', () => {
       const host = document.createElement('div');
       document.body.appendChild(host);

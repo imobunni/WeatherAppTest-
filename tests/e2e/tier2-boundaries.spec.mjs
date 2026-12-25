@@ -657,4 +657,149 @@ test.describe('Tier 2.6 — Responsive Viewport & Accessibility Boundaries', () 
     await expect(page.locator('[data-testid="radar-play-btn"]')).toHaveAttribute('aria-pressed', 'false');
     monitor.assertClean();
   });
+
+  test('T2.6.6 DOM order matches visual layout without flexbox order and mobile Tab order has no upward focus jump', async ({ page }) => {
+    const { monitor } = await bootMockedApp(page);
+
+    // 1. Desktop: verify DOM sequence, visual top-to-bottom order, and zero CSS flex order
+    const desktopCheck = await page.evaluate(() => {
+      const hero = document.querySelector('[data-testid="current-weather-hero"]');
+      const heroChildren = Array.from(hero.children);
+      const hourly = document.querySelector('[data-testid="hourly-forecast"]');
+      const hourlyChildren = Array.from(hourly.children);
+
+      const headerInner = document.querySelector('.header-inner');
+      const headerChildren = Array.from(headerInner.children);
+
+      return {
+        heroClasses: heroChildren.map((el) => el.className),
+        heroTops: heroChildren.map((el) => Math.round(el.getBoundingClientRect().top)),
+        heroOrders: heroChildren.map((el) => getComputedStyle(el).order),
+        hourlyClasses: hourlyChildren.map((el) => el.className),
+        hourlyTops: hourlyChildren.map((el) => Math.round(el.getBoundingClientRect().top)),
+        hourlyOrders: hourlyChildren.map((el) => getComputedStyle(el).order),
+        headerClasses: headerChildren.map((el) => el.className),
+        headerOrders: headerChildren.map((el) => getComputedStyle(el).order),
+      };
+    });
+
+    expect(desktopCheck.heroClasses).toEqual(['hero-location-row', 'hero-primary-row', 'hero-radar-row']);
+    expect(desktopCheck.heroTops[0]).toBeLessThan(desktopCheck.heroTops[1]);
+    expect(desktopCheck.heroTops[1]).toBeLessThan(desktopCheck.heroTops[2]);
+    expect(desktopCheck.heroOrders).toEqual(['0', '0', '0']);
+
+    expect(desktopCheck.hourlyClasses).toEqual(['section-header', 'hourly-chart-wrap', 'hourly-strip']);
+    expect(desktopCheck.hourlyTops[0]).toBeLessThan(desktopCheck.hourlyTops[1]);
+    expect(desktopCheck.hourlyTops[1]).toBeLessThan(desktopCheck.hourlyTops[2]);
+    expect(desktopCheck.hourlyOrders).toEqual(['0', '0', '0']);
+
+    expect(desktopCheck.headerClasses).toEqual(['brand-mark', 'header-search-group', 'header-actions']);
+    expect(desktopCheck.headerOrders).toEqual(['0', '0', '0']);
+
+    // 2. Mobile (767px) and compact mobile (320px): search row above actions row, monotonic Tab order
+    for (const vp of [
+      { width: 767, height: 812 },
+      { width: 320, height: 568 },
+    ]) {
+      await page.setViewportSize(vp);
+
+      const headerGeom = await page.evaluate(() => {
+        const search = document.querySelector('.header-search-group');
+        const actions = document.querySelector('.header-actions');
+        const sRect = search.getBoundingClientRect();
+        const aRect = actions.getBoundingClientRect();
+        return {
+          searchTop: sRect.top,
+          searchBottom: sRect.bottom,
+          actionsTop: aRect.top,
+          searchOrder: getComputedStyle(search).order,
+          actionsOrder: getComputedStyle(actions).order,
+          overflow: document.documentElement.scrollWidth - window.innerWidth,
+        };
+      });
+
+      expect(headerGeom.overflow).toBeLessThanOrEqual(1);
+      expect(headerGeom.searchOrder).toBe('0');
+      expect(headerGeom.actionsOrder).toBe('0');
+      expect(headerGeom.searchBottom).toBeLessThanOrEqual(headerGeom.actionsTop + 1);
+
+      // Tab through top-bar controls starting at search input (close auto-opened suggestions first)
+      await page.locator('[data-testid="location-search-input"]').focus();
+      await page.keyboard.press('Escape');
+      const expectedTestIds = [
+        'location-search-input',
+        'geolocation-btn',
+        'favorites-dropdown-btn',
+        'unit-toggle-imperial',
+        'unit-toggle-metric',
+        'theme-toggle-btn',
+      ];
+      const visited = [];
+      for (let i = 0; i < expectedTestIds.length; i++) {
+        if (i > 0) await page.keyboard.press('Tab');
+        const info = await page.evaluate(() => {
+          const el = document.activeElement;
+          const r = el.getBoundingClientRect();
+          return {
+            testId: el.getAttribute('data-testid'),
+            top: Math.round(r.top),
+            centerY: Math.round((r.top + r.bottom) / 2),
+            left: Math.round(r.left),
+          };
+        });
+        visited.push(info);
+      }
+
+      expect(visited.map((v) => v.testId)).toEqual(expectedTestIds);
+      // Verify no upward focus jump across sequential Tab steps
+      for (let i = 1; i < visited.length; i++) {
+        const prev = visited[i - 1];
+        const curr = visited[i];
+        const sameRow = Math.abs(curr.centerY - prev.centerY) <= 6;
+        if (sameRow) {
+          expect(curr.left).toBeGreaterThanOrEqual(prev.left);
+        } else {
+          expect(curr.centerY).toBeGreaterThan(prev.centerY);
+        }
+      }
+      // Search controls must be visually above header action controls
+      expect(visited[0].centerY).toBeLessThan(visited[2].centerY);
+      expect(visited[1].centerY).toBeLessThan(visited[2].centerY);
+    }
+
+    // 3. Compact mobile (320px): verify #favorites-popover and #location-search-listbox do not clip
+    await page.setViewportSize({ width: 320, height: 568 });
+    await page.locator('[data-testid="favorites-dropdown-btn"]').click();
+    await expect(page.locator('#favorites-popover')).toBeVisible();
+    const favRect = await page.evaluate(() => {
+      const r = document.getElementById('favorites-popover').getBoundingClientRect();
+      return {
+        left: r.left,
+        right: r.right,
+        top: r.top,
+        bottom: r.bottom,
+        vw: window.innerWidth,
+        overflow: document.documentElement.scrollWidth - window.innerWidth,
+      };
+    });
+    expect(favRect.left).toBeGreaterThanOrEqual(0);
+    expect(favRect.right).toBeLessThanOrEqual(favRect.vw);
+    expect(favRect.overflow).toBeLessThanOrEqual(1);
+
+    await page.locator('[data-testid="location-search-input"]').click();
+    await expect(page.locator('#location-search-listbox')).toBeVisible();
+    const listboxRect = await page.evaluate(() => {
+      const r = document.getElementById('location-search-listbox').getBoundingClientRect();
+      return {
+        left: r.left,
+        right: r.right,
+        top: r.top,
+        vw: window.innerWidth,
+      };
+    });
+    expect(listboxRect.left).toBeGreaterThanOrEqual(0);
+    expect(listboxRect.right).toBeLessThanOrEqual(listboxRect.vw);
+
+    monitor.assertClean();
+  });
 });
