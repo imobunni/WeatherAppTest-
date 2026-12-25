@@ -552,9 +552,18 @@ export function createSearchHeader(containerEl, callbacks) {
   // Event listeners
   function onSearchFocus() {
     setFavoritesOpen(false);
+    clearBtn.hidden = searchInput.value.length === 0;
     const trimmed = searchInput.value.trim();
-    if (trimmed.length >= 2 && (debounceTimer !== null || (trimmed !== lastQueryText && lastSearchResults.length === 0))) {
-      searchLoading = true;
+    if (trimmed.length >= 2) {
+      if (debounceTimer !== null) {
+        searchLoading = true;
+      } else if (trimmed !== lastQueryText) {
+        lastQueryText = trimmed;
+        lastSearchResults = [];
+        setListboxOpen(true);
+        executeSearch(trimmed);
+        return;
+      }
     }
     renderListbox();
     setListboxOpen(true);
